@@ -167,9 +167,9 @@ test("POST /api/v1/admin/tls-fingerprint-profiles creates profile", async () => 
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.data.name, "Chrome 120");
-    assert.equal(body.data.enableGrease, true);
-    assert.deepEqual(body.data.cipherSuites, [0x1301, 0x1302]);
-    assert.deepEqual(body.data.alpnProtocols, ["h2", "http/1.1"]);
+    assert.equal(body.data.enable_grease, true);
+    assert.deepEqual(body.data.cipher_suites, [0x1301, 0x1302]);
+    assert.deepEqual(body.data.alpn_protocols, ["h2", "http/1.1"]);
 });
 
 test("POST rejects duplicate name", async () => {
@@ -210,7 +210,7 @@ test("PUT /api/v1/admin/tls-fingerprint-profiles/:id updates profile", async () 
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.data.name, "New Name");
-    assert.equal(body.data.enableGrease, true);
+    assert.equal(body.data.enable_grease, true);
 });
 
 test("PUT rejects name conflict", async () => {

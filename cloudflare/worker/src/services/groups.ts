@@ -132,7 +132,11 @@ export class D1GroupService {
         this.repo = new D1GroupRepository(db);
     }
 
-    private toGroupJson(g: GroupRecord): Record<string, unknown> {
+    public toGroupJson(g: GroupRecord): Record<string, unknown> {
+        const parseJson = <T>(raw: string | null | undefined, fallback: T): T => {
+            if (!raw) return fallback;
+            try { return JSON.parse(raw) as T; } catch { return fallback; }
+        };
         return {
             id: g.id,
             name: g.name,
@@ -168,17 +172,17 @@ export class D1GroupService {
             claude_code_only: g.claudeCodeOnly,
             fallback_group_id: g.fallbackGroupId,
             fallback_group_id_on_invalid_request: g.fallbackGroupIdOnInvalidRequest,
-            model_routing: g.modelRouting ? JSON.parse(g.modelRouting) : null,
+            model_routing: g.modelRouting ? parseJson<Record<string, unknown> | null>(g.modelRouting, null) : null,
             model_routing_enabled: g.modelRoutingEnabled,
             mcp_xml_inject: g.mcpXmlInject,
-            supported_model_scopes: JSON.parse(g.supportedModelScopes),
+            supported_model_scopes: parseJson<string[]>(g.supportedModelScopes, []),
             sort_order: g.sortOrder,
             allow_messages_dispatch: g.allowMessagesDispatch,
             require_oauth_only: g.requireOAuthOnly,
             require_privacy_set: g.requirePrivacySet,
             default_mapped_model: g.defaultMappedModel,
-            messages_dispatch_model_config: JSON.parse(g.messagesDispatchModelConfig),
-            models_list_config: JSON.parse(g.modelsListConfig),
+            messages_dispatch_model_config: parseJson<Record<string, unknown>>(g.messagesDispatchModelConfig, {}),
+            models_list_config: parseJson<Record<string, unknown>>(g.modelsListConfig, {}),
             rpm_limit: g.rpmLimit,
             account_count: 0,
             active_account_count: 0,

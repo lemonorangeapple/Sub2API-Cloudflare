@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { routeRequest } from "../src/index.ts";
+import { routeStagedAccounts } from "../src/router/staged-accounts.ts";
 import { legacyTokenVersion } from "../src/utils/crypto.ts";
 import { Hs256JwtSigner } from "../src/services/jwt.ts";
 import { SQLiteD1Database } from "./sqlite-d1.mjs";
@@ -235,7 +236,7 @@ test("admin accounts", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.equal(j.data.length, 1);
-        assert.equal(j.data[0].groupId, gid);
+        assert.equal(j.data[0].group_id, gid);
     });
 
     await t.test("POST /admin/accounts/:id/groups sets groups", async () => {
@@ -302,7 +303,7 @@ test("admin accounts", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.has_risk, true);
-        assert.equal(j.data.details.otherPlatform, "anthropic");
+        assert.equal(j.data.details.other_platform, "anthropic");
     });
 
     await t.test("POST /admin/accounts/:id/clear-error recovers account", async () => {
@@ -458,10 +459,10 @@ test("admin accounts", async (t) => {
         assert.equal(j.data.results.length, 2);
     });
 
-    await t.test("POST /admin/accounts/batch-update-credentials updates credentials", async () => {
+    await t.test("POST /admin/accounts/batch-update-credentials merges credentials without wiping keys", async () => {
         const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin")();
-        const acc1 = await insAccount(d, { name: "cred-1" });
-        const acc2 = await insAccount(d, { name: "cred-2" });
+        const acc1 = await insAccount(d, { name: "cred-1", credentials: JSON.stringify({ access_token: "keep-token-1" }), extra: JSON.stringify({ org_name: "KeepCo" }) });
+        const acc2 = await insAccount(d, { name: "cred-2", credentials: JSON.stringify({ access_token: "keep-token-2" }) });
         const r = await routeRequest(new Request(`${BASE}/api/v1/admin/accounts/batch-update-credentials`, {
             method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
             body: JSON.stringify({ account_ids: [acc1, acc2], field: "account_uuid", value: "new-uuid" })
@@ -469,7 +470,72 @@ test("admin accounts", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.ok(j.data.updated >= 0);
+        assert.equal(j.data.updated, 2);
+        assert.equal(j.data.success, 2);
+        const row1 = await d.prepare(`SELECT credentials, extra FROM accounts WHERE id = ?`).bind(acc1).first();
+        assert.equal(JSON.parse(row1.credentials).access_token, "keep-token-1");
+        assert.equal(JSON.parse(row1.credentials).account_uuid, "new-uuid");
+        assert.equal(JSON.parse(row1.extra).org_name, "KeepCo");
+    });
+
+    await t.test("Claude OAuth generate-auth-url, setup-token-url, exchange-code, and cookie-auth work", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin")();
+        const gen = await routeRequest(new Request(`${BASE}/api/v1/admin/accounts/generate-auth-url`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({})
+        }), env(d));
+        const genJson = await gen.json();
+        assert.equal(gen.status, 200);
+        assert.ok(genJson.data.auth_url.startsWith("https://claude.ai/oauth/authorize?"));
+        assert.ok(genJson.data.session_id);
+
+        const exch = await routeStagedAccounts(new Request(`${BASE}/api/v1/admin/accounts/exchange-code`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ session_id: genJson.data.session_id, code: "auth-code-123" })
+        }), env(d), {
+            fetchImplementation: async () => new Response(JSON.stringify({
+                access_token: "claude-at",
+                refresh_token: "claude-rt",
+                expires_in: 3600,
+                organization: { uuid: "org-1" },
+                account: { uuid: "acct-1", email_address: "claude@example.com" }
+            }), { status: 200, headers: { "content-type": "application/json" } })
+        });
+        assert.equal(exch.status, 200);
+        const exchJson = await exch.json();
+        assert.equal(exchJson.data.access_token, "claude-at");
+        assert.equal(exchJson.data.org_uuid, "org-1");
+
+        const setupGen = await routeRequest(new Request(`${BASE}/api/v1/admin/accounts/generate-setup-token-url`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({})
+        }), env(d));
+        assert.equal(setupGen.status, 200);
+
+        const badCookie = await routeRequest(new Request(`${BASE}/api/v1/admin/accounts/cookie-auth`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ session_key: "bad" })
+        }), env(d));
+        assert.equal(badCookie.status, 400);
+    });
+
+    await t.test("POST /admin/accounts/:id/test returns SSE stream when model_id is specified", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin")();
+        const acc = await insAccount(d, { name: "sse-test-acc", platform: "openai", type: "apikey", credentials: JSON.stringify({ api_key: "sk-test" }) });
+        const resp = await routeStagedAccounts(new Request(`${BASE}/api/v1/admin/accounts/${acc}/test`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ model_id: "gpt-4o-mini", prompt: "hi" })
+        }), env(d), {
+            fetchImplementation: async () => new Response(JSON.stringify({
+                choices: [{ message: { content: "hello ok" } }]
+            }), { status: 200, headers: { "content-type": "application/json" } })
+        });
+        assert.equal(resp.status, 200);
+        assert.ok(resp.headers.get("content-type").includes("text/event-stream"));
+        const bodyText = await resp.text();
+        assert.ok(bodyText.includes(`"type":"test_start"`));
+        assert.ok(bodyText.includes("hello ok"));
+        assert.ok(bodyText.includes(`"type":"test_complete","success":true`));
     });
 
     await t.test("unauthenticated requests return 401", async () => {

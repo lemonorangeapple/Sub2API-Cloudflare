@@ -126,13 +126,7 @@ const INTEGER_PER_SOURCE_KEYS = new Set([
     "auth_source_default_dingtalk_concurrency"
 ]);
 
-const JSON_ARRAY_KEYS = new Set([
-    "registration_email_suffix_whitelist",
-    "table_page_size_options",
-    "payment_enabled_types",
-    "codex_cli_only_blacklist",
-    "codex_cli_only_whitelist",
-    "codex_cli_only_engine_fingerprint_signals",
+const SUBSCRIPTION_ARRAY_KEYS = new Set([
     "default_subscriptions",
     "auth_source_default_email_subscriptions",
     "auth_source_default_linuxdo_subscriptions",
@@ -140,7 +134,16 @@ const JSON_ARRAY_KEYS = new Set([
     "auth_source_default_wechat_subscriptions",
     "auth_source_default_github_subscriptions",
     "auth_source_default_google_subscriptions",
-    "auth_source_default_dingtalk_subscriptions",
+    "auth_source_default_dingtalk_subscriptions"
+]);
+
+const JSON_ARRAY_KEYS = new Set([
+    "registration_email_suffix_whitelist",
+    "table_page_size_options",
+    "payment_enabled_types",
+    "codex_cli_only_blacklist",
+    "codex_cli_only_whitelist",
+    "codex_cli_only_engine_fingerprint_signals",
     "login_agreement_documents",
     "custom_menu_items",
     "custom_endpoints",
@@ -195,11 +198,11 @@ function trimIfString(value: unknown): unknown {
 
 function normalizeDingTalkCorpPolicy(value: string): string {
     const trimmed = value.trim().toLowerCase();
-    if (trimmed === "whitelist" || trimmed === "") {
+    if (trimmed === "whitelist" || trimmed === "" || trimmed === "none") {
         return "none";
     }
-    if (["none", "whitelist", "internal"].includes(trimmed)) {
-        return trimmed;
+    if (trimmed === "internal_only" || trimmed === "internal") {
+        return "internal_only";
     }
     return "none";
 }
@@ -212,19 +215,56 @@ function normalizeLoginAgreementMode(value: unknown): string {
     return "modal";
 }
 
+function normalizeJsonArray(raw: unknown): string {
+    if (Array.isArray(raw)) {
+        return JSON.stringify(raw);
+    }
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return "[]";
+        }
+        try {
+            const parsed = JSON.parse(trimmed);
+            return Array.isArray(parsed) ? JSON.stringify(parsed) : "[]";
+        } catch {
+            return "[]";
+        }
+    }
+    return "[]";
+}
+
 function normalizeSubscriptions(raw: unknown): string {
-    if (!Array.isArray(raw)) {
+    let items: unknown = raw;
+    if (typeof items === "string") {
+        try {
+            items = JSON.parse(items);
+        } catch {
+            return "[]";
+        }
+    }
+    if (!Array.isArray(items)) {
         return "[]";
     }
-    const normalized = raw
+    const normalized = items
         .filter((item): item is Record<string, unknown> =>
             item !== null && typeof item === "object" && !Array.isArray(item))
         .map((item) => {
             const record = item as Record<string, unknown>;
-            return {
-                group_id: typeof record.group_id === "string" ? record.group_id.trim() : "",
-                quota: typeof record.quota === "number" ? record.quota : 0
+            const rawGroupId = record.group_id;
+            const groupId = typeof rawGroupId === "number" && Number.isFinite(rawGroupId) && rawGroupId > 0
+                ? rawGroupId
+                : typeof rawGroupId === "string"
+                    ? rawGroupId.trim()
+                    : "";
+            const out: Record<string, unknown> = {
+                group_id: groupId,
+                quota: typeof record.quota === "number" && Number.isFinite(record.quota) ? record.quota : 0
             };
+            if (typeof record.validity_days === "number" && Number.isFinite(record.validity_days)) {
+                out.validity_days = record.validity_days;
+            }
+            return out;
         })
         .filter((item) => item.group_id !== "");
     return JSON.stringify(normalized);
@@ -249,6 +289,10 @@ export class D1AdminSettingsService {
 
         for (const [rawKey, rawValue] of Object.entries(input)) {
             if (rawKey === "updated_at" || rawKey === "created_at") {
+                continue;
+            }
+
+            if (rawKey === "updated_at" || rawKey === "created_at" || rawKey === "totp_encryption_key_configured") {
                 continue;
             }
 
@@ -285,8 +329,12 @@ export class D1AdminSettingsService {
                 if (value === null || value === undefined) {
                     continue;
                 }
-                if (JSON_ARRAY_KEYS.has(rawKey)) {
+                if (SUBSCRIPTION_ARRAY_KEYS.has(rawKey)) {
                     updates[rawKey] = normalizeSubscriptions(value);
+                    continue;
+                }
+                if (JSON_ARRAY_KEYS.has(rawKey)) {
+                    updates[rawKey] = normalizeJsonArray(value);
                     continue;
                 }
                 if (JSON_OBJECT_KEYS.has(rawKey)) {
@@ -328,7 +376,7 @@ export class D1AdminSettingsService {
         return { updated: Object.keys(updates).length };
     }
 
-    async getSettings(): Promise<Record<string, unknown>> {
+    async getSettings(options?: { totpEncryptionKeyConfigured?: boolean }): Promise<Record<string, unknown>> {
         const raw = await this.#settings.getAll();
         const result: Record<string, unknown> = {};
 
@@ -341,7 +389,7 @@ export class D1AdminSettingsService {
             } else if (FLOAT_KEYS.has(key) || INTEGER_PER_SOURCE_KEYS.has(key)) {
                 const parsed = Number.parseFloat(value);
                 result[key] = Number.isFinite(parsed) ? parsed : 0;
-            } else if (JSON_ARRAY_KEYS.has(key)) {
+            } else if (SUBSCRIPTION_ARRAY_KEYS.has(key) || JSON_ARRAY_KEYS.has(key)) {
                 try {
                     result[key] = JSON.parse(value || "[]");
                 } catch {
@@ -358,12 +406,18 @@ export class D1AdminSettingsService {
             }
         }
 
+        result.totp_encryption_key_configured = Boolean(options?.totpEncryptionKeyConfigured);
+
         return result;
     }
 
-    async validateAuthSettings(input: AdminSettingsUpdateInput): Promise<void> {
+    async validateAuthSettings(
+        input: AdminSettingsUpdateInput,
+        options?: { totpEncryptionKeyConfigured?: boolean }
+    ): Promise<void> {
         if (input.totp_enabled === true || input.totp_enabled === "true") {
-            if (!input.totp_encryption_key_configured) {
+            const keyConfigured = options?.totpEncryptionKeyConfigured ?? Boolean(input.totp_encryption_key_configured);
+            if (!keyConfigured) {
                 throw new AdminSettingsError(
                     "totp_key_required",
                     400,

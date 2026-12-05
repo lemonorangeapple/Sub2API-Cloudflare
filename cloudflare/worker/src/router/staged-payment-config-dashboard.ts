@@ -5,6 +5,7 @@ import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1PaymentConfigDashboardService, PaymentConfigDashboardError } from "../services/payment-config-dashboard.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -93,7 +94,7 @@ export async function routeStagedPaymentConfigDashboard(
         // GET /api/v1/admin/payment/config — get config
         if (path === CONFIG_PATH && request.method === "GET") {
             const cfg = await service.getConfig();
-            return legacySuccess(cfg);
+            return legacySuccess(toSnakeCase(cfg));
         }
 
         // PUT /api/v1/admin/payment/config — update config
@@ -111,7 +112,7 @@ export async function routeStagedPaymentConfigDashboard(
             const daysParam = url.searchParams.get("days");
             const days = daysParam ? Math.max(1, parseInt(daysParam, 10) || 30) : 30;
             const stats = await service.getDashboardStats(days);
-            return legacySuccess(stats);
+            return legacySuccess(toSnakeCase(stats));
         }
 
         return null;

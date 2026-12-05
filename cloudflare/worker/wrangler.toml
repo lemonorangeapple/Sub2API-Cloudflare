@@ -9,12 +9,17 @@ crons = ["* * * * *"]
 
 [vars]
 EMAIL_TASK_BATCH_SIZE = "10"
-CORS_ALLOWED_ORIGINS = "https://sub.imjcj.eu.org"  # 逗号分隔多个来源，或 "*" 允许所有
+# 建议在生产环境替换为实际前端域名（多个来源用逗号分隔），例如 "https://app.example.com"
+CORS_ALLOWED_ORIGINS = "*"
 
-# Required secret. Configure it with:
+# Required secrets. Configure them with:
+#   npx wrangler secret put JWT_SECRET
+#   npx wrangler secret put TOTP_ENCRYPTION_KEY
 #   npx wrangler secret put EMAIL_TASK_ENCRYPTION_KEY
 #   npx wrangler secret put SMTP_PASSWORD
 #   npx wrangler secret put LINUXDO_CLIENT_SECRET
+# JWT_SECRET must be at least 32 characters for HS256 JWT signing.
+# TOTP_ENCRYPTION_KEY must be 64 hexadecimal characters if TOTP 2FA is enabled.
 # EMAIL_TASK_ENCRYPTION_KEY must be 64 hexadecimal characters and must match
 # the key used by authentication routes when they enqueue email tasks.
 # SMTP_PASSWORD overrides the transitional smtp_password D1 setting so the

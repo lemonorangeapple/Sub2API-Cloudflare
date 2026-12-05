@@ -458,8 +458,8 @@ test("PUT /api/v1/admin/proxies/:id with backup proxy", async () => {
     const response = await routeRequest(request, env(db));
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.equal(body.data.backupProxyId, backupId);
-    assert.equal(body.data.fallbackMode, "proxy");
+    assert.equal(body.data.backup_proxy_id, backupId);
+    assert.equal(body.data.fallback_mode, "proxy");
 });
 
 test("DELETE /api/v1/admin/proxies/:id soft-deletes proxy", async () => {
@@ -511,7 +511,7 @@ test("POST /api/v1/admin/proxies/batch-delete deletes multiple proxies", async (
     const response = await routeRequest(request, env(db));
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.equal(body.data.deletedIds.length, 2);
+    assert.equal(body.data.deleted_ids.length, 2);
 
     const remaining = await db.prepare("SELECT COUNT(*) as count FROM proxies WHERE deleted_at IS NULL").first();
     assert.equal(remaining.count, 0);
@@ -624,28 +624,82 @@ test("GET /api/v1/admin/proxies supports pagination", async () => {
     assert.equal(body.data.page, 2);
 });
 
+test("GET and POST /api/v1/admin/proxies/data export and import proxies", async () => {
+    const db = createDatabase();
+    const adminId = await insertAdmin(db);
+    await insertProxy(db, { name: "Export Me", host: "10.0.0.1", port: 8080 });
+    const token = await createAdminToken(db, adminId);
+
+    const exportedRes = await routeRequest(new Request("https://edge.example/api/v1/admin/proxies/data", {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` }
+    }), env(db));
+    assert.equal(exportedRes.status, 200);
+    const exportedBody = await exportedRes.json();
+    assert.equal(exportedBody.data.proxies.length, 1);
+    assert.equal(exportedBody.data.proxies[0].name, "Export Me");
+
+    const importedRes = await routeRequest(new Request("https://edge.example/api/v1/admin/proxies/data", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+            data: {
+                proxies: [
+                    { name: "Export Me", protocol: "http", host: "10.0.0.1", port: 8080 },
+                    { name: "Imported", protocol: "socks5", host: "10.0.0.2", port: 1080 }
+                ]
+            }
+        })
+    }), env(db));
+    assert.equal(importedRes.status, 200);
+    const importedBody = await importedRes.json();
+    assert.equal(importedBody.data.created, 1);
+    assert.equal(importedBody.data.skipped, 1);
+});
+
+test("proxy accounts, stats, test, and quality-check endpoints work", async () => {
+    const db = createDatabase();
+    const adminId = await insertAdmin(db);
+    const proxyId = await insertProxy(db, { name: "Stats Test", host: "10.0.0.1", port: 8080 });
+    const token = await createAdminToken(db, adminId);
+
+    const accountsRes = await routeRequest(new Request(`https://edge.example/api/v1/admin/proxies/${proxyId}/accounts`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` }
+    }), env(db));
+    assert.equal(accountsRes.status, 200);
+    assert.deepEqual((await accountsRes.json()).data, []);
+
+    const statsRes = await routeRequest(new Request(`https://edge.example/api/v1/admin/proxies/${proxyId}/stats`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` }
+    }), env(db));
+    assert.equal(statsRes.status, 200);
+    const statsJson = await statsRes.json();
+    assert.equal(statsJson.data.total_accounts, 0);
+    assert.equal(statsJson.data.total_requests, 0);
+
+    const testRes = await routeRequest(new Request(`https://edge.example/api/v1/admin/proxies/${proxyId}/test`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` }
+    }), env(db));
+    assert.equal(testRes.status, 200);
+    assert.equal((await testRes.json()).data.success, true);
+
+    const qcRes = await routeRequest(new Request(`https://edge.example/api/v1/admin/proxies/${proxyId}/quality-check`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` }
+    }), env(db));
+    assert.equal(qcRes.status, 200);
+    assert.equal((await qcRes.json()).data.status, "healthy");
+});
+
 test("unmatched proxy routes return a local 404", async () => {
     const db = createDatabase();
     const adminId = await insertAdmin(db);
     const token = await createAdminToken(db, adminId);
 
-    const request = new Request("https://edge.example/api/v1/admin/proxies/data", {
-        method: "GET",
-        headers: { authorization: `Bearer ${token}` }
-    });
-    const response = await routeRequest(request, env(db));
-    assert.equal(response.status, 404);
-    const body = await response.json();
-    assert.equal(body.error.code, "route_not_found");
-});
-
-test("unmatched proxy action routes return a local 404", async () => {
-    const db = createDatabase();
-    const adminId = await insertAdmin(db);
-    const proxyId = await insertProxy(db, { name: "Stats Test", host: "10.0.0.1" });
-    const token = await createAdminToken(db, adminId);
-
-    const request = new Request(`https://edge.example/api/v1/admin/proxies/${proxyId}/stats`, {
+    const request = new Request("https://edge.example/api/v1/admin/proxies/nonexistent", {
         method: "GET",
         headers: { authorization: `Bearer ${token}` }
     });

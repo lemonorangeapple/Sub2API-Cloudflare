@@ -51,7 +51,7 @@ test("channel monitor templates", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.data.name, "Test Template");
         assert.equal(j.data.provider, "openai");
-        assert.equal(j.data.associatedMonitors, 0);
+        assert.equal(j.data.associated_monitors, 0);
     });
 
     await t.test("POST without auth returns 401", async () => {

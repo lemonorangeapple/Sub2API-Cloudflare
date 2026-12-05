@@ -14,6 +14,7 @@ import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { WorkerSmtpEmailSender, type SmtpSocketConnector, SmtpProtocolError } from "../services/smtp-email-sender.ts";
 import type { SmtpConfiguration } from "../types/email.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -37,9 +38,11 @@ const BETA_POLICY_RE = /^\/api\/v1\/admin\/settings\/beta-policy\/?$/;
 const ADMIN_API_KEY_RE = /^\/api\/v1\/admin\/settings\/admin-api-key\/?$/;
 const ADMIN_API_KEY_REGENERATE_RE = /^\/api\/v1\/admin\/settings\/admin-api-key\/regenerate\/?$/;
 const WEB_SEARCH_RE = /^\/api\/v1\/admin\/settings\/web-search-emulation\/?$/;
+const WEB_SEARCH_TEST_RE = /^\/api\/v1\/admin\/settings\/web-search-emulation\/test\/?$/;
+const WEB_SEARCH_RESET_USAGE_RE = /^\/api\/v1\/admin\/settings\/web-search-emulation\/reset-usage\/?$/;
 const EMAIL_TEMPLATES_LIST_RE = /^\/api\/v1\/admin\/settings\/email-templates\/?$/;
 const EMAIL_TEMPLATE_PREVIEW_RE = /^\/api\/v1\/admin\/settings\/email-template-preview\/?$/;
-const EMAIL_TEMPLATE_BY_EVENT_LOCALE_RE = /^\/api\/v1\/admin\/settings\/email-templates\/([a-z][a-z0-9_.]+)\/([a-z]{2})(?:\/([a-z-]+))?\/?$/;
+const EMAIL_TEMPLATE_BY_EVENT_LOCALE_RE = /^\/api\/v1\/admin\/settings\/email-templates\/([a-z][a-z0-9_.]+)\/([a-z]{2}(?:-[a-zA-Z]{2})?)(?:\/([a-z-]+))?\/?$/;
 
 export interface StagedAdminSettingsEnv {
     DB?: D1Database;
@@ -47,11 +50,13 @@ export interface StagedAdminSettingsEnv {
     JWT_ACCESS_TOKEN_EXPIRES_SECONDS?: string;
     JWT_REFRESH_TOKEN_EXPIRE_DAYS?: string;
     TOTP_ENCRYPTION_KEY?: string;
+    SMTP_PASSWORD?: string;
 }
 
 export interface StagedAdminSettingsDependencies {
     clock?: () => number;
     totpEncryptionKeyConfigured?: boolean;
+    fetchImplementation?: typeof fetch;
 }
 
 function boundedIntegerEnv(
@@ -142,9 +147,13 @@ export async function routeStagedAdminSettings(
                 return middlewareAuthError(403, "forbidden", "Admin access required");
             }
 
+            const totpEncryptionKeyConfigured = Boolean(
+                dependencies.totpEncryptionKeyConfigured ?? env.TOTP_ENCRYPTION_KEY?.trim()
+            );
+
             if (method === "GET") {
                 const svc = new D1AdminSettingsService(settings);
-                return legacySuccess(await svc.getSettings());
+                return legacySuccess(await svc.getSettings({ totpEncryptionKeyConfigured }));
             }
 
             if (method !== "PUT") {
@@ -161,9 +170,17 @@ export async function routeStagedAdminSettings(
                 return legacyError(400, "Request body must be a JSON object", "INVALID_BODY");
             }
             const adminSettingsService = new D1AdminSettingsService(settings);
-            await adminSettingsService.validateAuthSettings(body as AdminSettingsUpdateInput);
+            await adminSettingsService.validateAuthSettings(
+                body as AdminSettingsUpdateInput,
+                { totpEncryptionKeyConfigured }
+            );
             const result = await adminSettingsService.updateSettings(body as AdminSettingsUpdateInput);
-            return legacySuccess({ message: "Settings updated successfully", updated_count: result.updated });
+            const updatedSettings = await adminSettingsService.getSettings({ totpEncryptionKeyConfigured });
+            return legacySuccess({
+                ...updatedSettings,
+                message: "Settings updated successfully",
+                updated_count: result.updated
+            });
         }
 
         // Sub-paths: authenticate then route
@@ -174,14 +191,24 @@ export async function routeStagedAdminSettings(
         // POST /api/v1/admin/settings/test-smtp — test SMTP connection
         if (TEST_SMTP_RE.test(pathname) && method === "POST") {
             const body = await request.json() as Record<string, unknown>;
-            const savedValues = await settings.getMany(["smtp_host", "smtp_port", "smtp_username", "smtp_password", "smtp_from_email", "smtp_from_name", "smtp_use_tls"]);
+            const savedValues = await settings.getMany([
+                "smtp_host", "smtp_port", "smtp_username", "smtp_password",
+                "smtp_from_email", "smtp_from_name", "smtp_use_tls", "site_name"
+            ]);
             const host = typeof body.smtp_host === "string" && body.smtp_host.trim() !== "" ? body.smtp_host.trim() : (savedValues.smtp_host ?? "").trim();
             const portStr = typeof body.smtp_port === "number" ? String(body.smtp_port) : (savedValues.smtp_port ?? "").trim();
             const port = portStr === "" ? 587 : Number(portStr);
             const username = typeof body.smtp_username === "string" ? body.smtp_username.trim() : (savedValues.smtp_username ?? "").trim();
-            const password = typeof body.smtp_password === "string" && body.smtp_password !== "" ? body.smtp_password : (savedValues.smtp_password ?? "").trim();
-            const from = (savedValues.smtp_from_email ?? "").trim().toLowerCase();
-            const fromName = (savedValues.smtp_from_name ?? "").trim();
+            const envPassword = typeof env.SMTP_PASSWORD === "string" ? env.SMTP_PASSWORD.trim() : "";
+            const password = typeof body.smtp_password === "string" && body.smtp_password !== ""
+                ? body.smtp_password
+                : ((savedValues.smtp_password ?? "").trim() || envPassword);
+            const from = typeof body.smtp_from_email === "string" && body.smtp_from_email.trim() !== ""
+                ? body.smtp_from_email.trim().toLowerCase()
+                : (savedValues.smtp_from_email ?? "").trim().toLowerCase();
+            const fromName = typeof body.smtp_from_name === "string"
+                ? body.smtp_from_name.trim()
+                : (savedValues.smtp_from_name ?? "").trim();
             const useTls = body.smtp_use_tls === true || body.smtp_use_tls === "true" || savedValues.smtp_use_tls === "true";
             if (host === "") return legacyError(400, "SMTP host is required", "SMTP_HOST_REQUIRED");
             if (from === "") return legacyError(400, "SMTP sender email is required (configure it first)", "SMTP_FROM_REQUIRED");
@@ -203,12 +230,18 @@ export async function routeStagedAdminSettings(
             const body = await request.json() as Record<string, unknown>;
             const recipient = typeof body.email === "string" ? body.email.trim() : "";
             if (recipient === "") return legacyError(400, "Recipient email is required", "EMAIL_REQUIRED");
-            const savedValues = await settings.getMany(["smtp_host", "smtp_port", "smtp_username", "smtp_password", "smtp_from_email", "smtp_from_name", "smtp_use_tls"]);
+            const savedValues = await settings.getMany([
+                "smtp_host", "smtp_port", "smtp_username", "smtp_password",
+                "smtp_from_email", "smtp_from_name", "smtp_use_tls", "site_name"
+            ]);
             const host = typeof body.smtp_host === "string" && body.smtp_host.trim() !== "" ? body.smtp_host.trim() : (savedValues.smtp_host ?? "").trim();
             const portStr = typeof body.smtp_port === "number" ? String(body.smtp_port) : (savedValues.smtp_port ?? "").trim();
             const port = portStr === "" ? 587 : Number(portStr);
             const username = typeof body.smtp_username === "string" ? body.smtp_username.trim() : (savedValues.smtp_username ?? "").trim();
-            const password = typeof body.smtp_password === "string" && body.smtp_password !== "" ? body.smtp_password : (savedValues.smtp_password ?? "").trim();
+            const envPassword = typeof env.SMTP_PASSWORD === "string" ? env.SMTP_PASSWORD.trim() : "";
+            const password = typeof body.smtp_password === "string" && body.smtp_password !== ""
+                ? body.smtp_password
+                : ((savedValues.smtp_password ?? "").trim() || envPassword);
             const from = typeof body.smtp_from_email === "string" && body.smtp_from_email.trim() !== "" ? body.smtp_from_email.trim().toLowerCase() : (savedValues.smtp_from_email ?? "").trim().toLowerCase();
             const fromName = typeof body.smtp_from_name === "string" ? body.smtp_from_name.trim() : (savedValues.smtp_from_name ?? "").trim();
             const useTls = body.smtp_use_tls === true || body.smtp_use_tls === "true" || savedValues.smtp_use_tls === "true";
@@ -254,11 +287,11 @@ export async function routeStagedAdminSettings(
             const tmplLocale = emailTmplMatch[2];
             const tmplAction = emailTmplMatch[3];
             if (tmplAction === "restore-official" && method === "POST") {
-                return legacySuccess(await emailSvc.restoreOfficial(tmplEvent, tmplLocale));
+                return legacySuccess(toSnakeCase(await emailSvc.restoreOfficial(tmplEvent, tmplLocale)));
             }
             if (!tmplAction) {
                 if (method === "GET") {
-                    return legacySuccess(await emailSvc.getTemplate(tmplEvent, tmplLocale));
+                    return legacySuccess(toSnakeCase(await emailSvc.getTemplate(tmplEvent, tmplLocale)));
                 }
                 if (method === "PUT") {
                     const body = await request.json() as Record<string, unknown>;
@@ -270,7 +303,7 @@ export async function routeStagedAdminSettings(
                     if (!subject || !html) {
                         return legacyError(400, "subject and html are required", "MISSING_FIELDS");
                     }
-                    return legacySuccess(await emailSvc.updateTemplate(tmplEvent, tmplLocale, subject, html));
+                    return legacySuccess(toSnakeCase(await emailSvc.updateTemplate(tmplEvent, tmplLocale, subject, html)));
                 }
             }
         }
@@ -280,9 +313,9 @@ export async function routeStagedAdminSettings(
             const events = emailSvc.listEvents();
             const templates = await emailSvc.listTemplates();
             return legacySuccess({
-                events,
+                events: toSnakeCase(events),
                 locales: emailSvc.supportedLocales(),
-                templates,
+                templates: toSnakeCase(templates),
                 placeholders: emailSvc.allPlaceholders(),
             });
         }
@@ -290,87 +323,87 @@ export async function routeStagedAdminSettings(
         // Overload cooldown
         if (OVERLOAD_COOLDOWN_RE.test(pathname)) {
             if (method === "GET") {
-                return legacySuccess(await featureSvc.getOverloadCooldown());
+                return legacySuccess(toSnakeCase(await featureSvc.getOverloadCooldown()));
             }
             if (method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
-                return legacySuccess(await featureSvc.setOverloadCooldown({
+                return legacySuccess(toSnakeCase(await featureSvc.setOverloadCooldown({
                     enabled: body.enabled === true,
                     cooldownMinutes: typeof body.cooldown_minutes === "number" ? body.cooldown_minutes : 10,
-                }));
+                })));
             }
         }
 
         // Rate limit 429 cooldown
         if (RATE_LIMIT_429_RE.test(pathname)) {
             if (method === "GET") {
-                return legacySuccess(await featureSvc.getRateLimit429Cooldown());
+                return legacySuccess(toSnakeCase(await featureSvc.getRateLimit429Cooldown()));
             }
             if (method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
-                return legacySuccess(await featureSvc.setRateLimit429Cooldown({
+                return legacySuccess(toSnakeCase(await featureSvc.setRateLimit429Cooldown({
                     enabled: body.enabled === true,
                     cooldownSeconds: typeof body.cooldown_seconds === "number" ? body.cooldown_seconds : 5,
-                }));
+                })));
             }
         }
 
         // Stream timeout
         if (STREAM_TIMEOUT_RE.test(pathname)) {
             if (method === "GET") {
-                return legacySuccess(await featureSvc.getStreamTimeout());
+                return legacySuccess(toSnakeCase(await featureSvc.getStreamTimeout()));
             }
             if (method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
-                return legacySuccess(await featureSvc.setStreamTimeout({
+                return legacySuccess(toSnakeCase(await featureSvc.setStreamTimeout({
                     enabled: body.enabled === true,
                     action: typeof body.action === "string" ? body.action : "temp_unsched",
                     tempUnschedMinutes: typeof body.temp_unsched_minutes === "number" ? body.temp_unsched_minutes : undefined,
                     thresholdCount: typeof body.threshold_count === "number" ? body.threshold_count : undefined,
                     thresholdWindowMinutes: typeof body.threshold_window_minutes === "number" ? body.threshold_window_minutes : undefined,
-                }));
+                })));
             }
         }
 
         // Rectifier
         if (RECTIFIER_RE.test(pathname)) {
             if (method === "GET") {
-                return legacySuccess(await featureSvc.getRectifier());
+                return legacySuccess(toSnakeCase(await featureSvc.getRectifier()));
             }
             if (method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
-                return legacySuccess(await featureSvc.setRectifier({
+                return legacySuccess(toSnakeCase(await featureSvc.setRectifier({
                     enabled: body.enabled === true,
                     thinkingSignatureEnabled: body.thinking_signature_enabled === true,
                     thinkingBudgetEnabled: body.thinking_budget_enabled === true,
                     apikeySignatureEnabled: body.apikey_signature_enabled === true,
                     apikeySignaturePatterns: Array.isArray(body.apikey_signature_patterns) ? body.apikey_signature_patterns as string[] : undefined,
-                }));
+                })));
             }
         }
 
         // Beta policy
         if (BETA_POLICY_RE.test(pathname)) {
             if (method === "GET") {
-                return legacySuccess(await featureSvc.getBetaPolicy());
+                return legacySuccess(toSnakeCase(await featureSvc.getBetaPolicy()));
             }
             if (method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
-                return legacySuccess(await featureSvc.setBetaPolicy({
+                return legacySuccess(toSnakeCase(await featureSvc.setBetaPolicy({
                     rules: Array.isArray(body.rules) ? body.rules : [],
-                }));
+                })));
             }
         }
 
         // Admin API key regenerate
         if (ADMIN_API_KEY_REGENERATE_RE.test(pathname) && method === "POST") {
-            return legacySuccess(await featureSvc.regenerateAdminApiKey());
+            return legacySuccess(toSnakeCase(await featureSvc.regenerateAdminApiKey()));
         }
 
         // Admin API key
         if (ADMIN_API_KEY_RE.test(pathname)) {
             if (method === "GET") {
-                return legacySuccess(await featureSvc.getAdminApiKeyStatus());
+                return legacySuccess(toSnakeCase(await featureSvc.getAdminApiKeyStatus()));
             }
             if (method === "DELETE") {
                 await featureSvc.deleteAdminApiKey();
@@ -378,17 +411,31 @@ export async function routeStagedAdminSettings(
             }
         }
 
+        // Web search emulation test
+        if (WEB_SEARCH_TEST_RE.test(pathname) && method === "POST") {
+            const body = await request.json() as Record<string, unknown>;
+            const query = typeof body.query === "string" ? body.query : "";
+            return legacySuccess(await featureSvc.testWebSearchEmulation(query, dependencies.fetchImplementation));
+        }
+
+        // Web search emulation reset usage
+        if (WEB_SEARCH_RESET_USAGE_RE.test(pathname) && method === "POST") {
+            const body = await request.json() as Record<string, unknown>;
+            const providerType = typeof body.provider_type === "string" ? body.provider_type : "";
+            return legacySuccess(await featureSvc.resetWebSearchUsage(providerType));
+        }
+
         // Web search emulation
         if (WEB_SEARCH_RE.test(pathname)) {
             if (method === "GET") {
-                return legacySuccess(await featureSvc.getWebSearchEmulation());
+                return legacySuccess(toSnakeCase(await featureSvc.getWebSearchEmulation()));
             }
             if (method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
-                return legacySuccess(await featureSvc.setWebSearchEmulation({
+                return legacySuccess(toSnakeCase(await featureSvc.setWebSearchEmulation({
                     enabled: body.enabled === true,
                     providers: Array.isArray(body.providers) ? body.providers : [],
-                }));
+                })));
             }
         }
 

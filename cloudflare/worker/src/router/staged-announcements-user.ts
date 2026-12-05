@@ -6,6 +6,7 @@ import { AnnouncementError, D1AnnouncementService } from "../services/announceme
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -79,7 +80,7 @@ export async function routeStagedAnnouncementsUser(
             const unreadOnly = url.searchParams.get("unread_only") === "true";
             const now = new Date(clock()).toISOString();
             const items = await service.listForUser(auth.userId, unreadOnly, now);
-            return legacySuccess(items);
+            return legacySuccess(items.map((item) => toSnakeCase(item)));
         }
 
         if (readMatch !== null && request.method === "POST") {

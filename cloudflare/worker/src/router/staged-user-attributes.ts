@@ -6,6 +6,7 @@ import { UserAttributeError, D1UserAttributeService } from "../services/user-att
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { DEFAULT_PRESERVE_MAP_KEYS, toSnakeCase } from "../utils/case.ts";
 import { legacyError, legacyInternalError, legacySuccess, middlewareAuthError, routerError } from "./responses.ts";
 
 const ATTRS_PATH = "/api/v1/admin/user-attributes";
@@ -67,13 +68,13 @@ export async function routeStagedUserAttributes(
 
         if (path === ATTRS_PATH && request.method === "GET") {
             const enabledOnly = url.searchParams.get("enabled") === "true";
-            return legacySuccess(await svc.listDefinitions(enabledOnly));
+            return legacySuccess(toSnakeCase(await svc.listDefinitions(enabledOnly)));
         }
 
         if (path === ATTRS_PATH && request.method === "POST") {
             const body = await request.json() as Record<string, unknown>;
             if (!body || typeof body !== "object" || Array.isArray(body)) return legacyError(400, "Invalid JSON body", "INVALID_BODY");
-            return legacySuccess(await svc.createDefinition({
+            return legacySuccess(toSnakeCase(await svc.createDefinition({
                 key: body.key as string ?? "",
                 name: body.name as string ?? "",
                 description: body.description as string,
@@ -83,7 +84,7 @@ export async function routeStagedUserAttributes(
                 validation: body.validation ? JSON.stringify(body.validation) : undefined,
                 placeholder: body.placeholder as string,
                 enabled: body.enabled as boolean
-            }));
+            })));
         }
 
         if (path === ATTRS_BATCH && request.method === "POST") {
@@ -95,7 +96,7 @@ export async function routeStagedUserAttributes(
             const attrs = await svc.getBatchUserAttributes(ids);
             const result: Record<number, Record<number, string>> = {};
             for (const [uid, vals] of attrs) result[uid] = Object.fromEntries(vals);
-            return legacySuccess({ attributes: result });
+            return legacySuccess(toSnakeCase({ attributes: result }, new Set([...DEFAULT_PRESERVE_MAP_KEYS, "attributes"])));
         }
 
         if (path === ATTRS_REORDER && request.method === "PUT") {
@@ -111,7 +112,7 @@ export async function routeStagedUserAttributes(
             const id = Number(idMatch[1]);
             const body = await request.json() as Record<string, unknown>;
             if (!body || typeof body !== "object" || Array.isArray(body)) return legacyError(400, "Invalid JSON body", "INVALID_BODY");
-            return legacySuccess(await svc.updateDefinition(id, {
+            return legacySuccess(toSnakeCase(await svc.updateDefinition(id, {
                 name: body.name as string,
                 description: body.description as string,
                 type: body.type as string,
@@ -120,7 +121,7 @@ export async function routeStagedUserAttributes(
                 validation: body.validation ? JSON.stringify(body.validation) : undefined,
                 placeholder: body.placeholder as string,
                 enabled: body.enabled as boolean
-            }));
+            })));
         }
 
         if (idMatch !== null && request.method === "DELETE") {
@@ -130,7 +131,7 @@ export async function routeStagedUserAttributes(
 
         if (userAttrMatch !== null && request.method === "GET") {
             const userId = Number(userAttrMatch[1]);
-            return legacySuccess(await svc.getUserAttributes(userId));
+            return legacySuccess(toSnakeCase(await svc.getUserAttributes(userId)));
         }
 
         if (userAttrMatch !== null && request.method === "PUT") {
@@ -141,7 +142,7 @@ export async function routeStagedUserAttributes(
             if (!values || typeof values !== "object" || Array.isArray(values)) return legacyError(400, "values map is required", "values_required");
             const parsed: Record<number, string> = {};
             for (const [k, v] of Object.entries(values)) parsed[Number(k)] = String(v ?? "");
-            return legacySuccess(await svc.updateUserAttributes(userId, parsed));
+            return legacySuccess(toSnakeCase(await svc.updateUserAttributes(userId, parsed)));
         }
 
         return null;

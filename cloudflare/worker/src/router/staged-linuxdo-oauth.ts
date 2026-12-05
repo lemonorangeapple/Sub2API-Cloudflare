@@ -16,6 +16,7 @@ import {
 } from "../services/linuxdo-oauth.ts";
 import { D1PendingAuthService, PendingAuthError } from "../services/pending-auth.ts";
 import type { D1Database } from "../types/d1.ts";
+import { buildClearCookie, buildSetCookie, type CookieEnv } from "../utils/cookies.ts";
 import { ROUTER_RESPONSE_HEADER, legacyError, routerError } from "./responses.ts";
 
 export const STAGED_LINUXDO_OAUTH_PATHS = {
@@ -40,6 +41,7 @@ const COOKIE_TTL_SECONDS = 10 * 60;
 
 export interface StagedLinuxDoOAuthEnv {
     DB?: D1Database;
+    CORS_ALLOWED_ORIGINS?: string;
     JWT_SECRET?: string;
     JWT_ACCESS_TOKEN_EXPIRES_SECONDS?: string;
     JWT_REFRESH_TOKEN_EXPIRE_DAYS?: string;
@@ -136,10 +138,10 @@ async function start(
         promoCode: boundedText(url.searchParams.get("promo_code"), 128)
     });
     const response = redirectResponse(started.authorizeUrl);
-    appendCookie(response, "linuxdo_oauth_state", started.state, PROVIDER_COOKIE_PATH, request);
-    appendCookie(response, "oauth_pending_browser_session", started.browserSessionKey, OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "oauth_bind_access_token", OAUTH_COOKIE_PATH, request);
+    appendCookie(response, "linuxdo_oauth_state", started.state, PROVIDER_COOKIE_PATH, request, env);
+    appendCookie(response, "oauth_pending_browser_session", started.browserSessionKey, OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_bind_access_token", OAUTH_COOKIE_PATH, request, env);
     return response;
 }
 
@@ -155,15 +157,15 @@ async function callback(
     const frontend = absoluteFrontendUrl(config.frontendRedirectUrl, request.url);
     const providerError = url.searchParams.get("error")?.trim() ?? "";
     if (providerError !== "") {
-        return callbackError(frontend, providerError, url.searchParams.get("error_description") ?? "", request);
+        return callbackError(frontend, providerError, url.searchParams.get("error_description") ?? "", request, env);
     }
     const code = url.searchParams.get("code")?.trim() ?? "";
     const state = url.searchParams.get("state")?.trim() ?? "";
     if (code === "" || state === "") {
-        return callbackError(frontend, "missing_params", "missing code/state", request);
+        return callbackError(frontend, "missing_params", "missing code/state", request, env);
     }
     if (readCookie(request, "linuxdo_oauth_state") !== state) {
-        return callbackError(frontend, "invalid_state", "invalid oauth state", request);
+        return callbackError(frontend, "invalid_state", "invalid oauth state", request, env);
     }
 
     const stateService = new D1LinuxDoOAuthStateService(
@@ -175,10 +177,10 @@ async function callback(
     try {
         stored = await stateService.consume(state, browserSessionKey);
     } catch (error) {
-        return callbackError(frontend, "invalid_state", errorMessage(error), request);
+        return callbackError(frontend, "invalid_state", errorMessage(error), request, env);
     }
     if (browserSessionKey !== stored.browserSessionKey) {
-        return callbackError(frontend, "missing_browser_session", "missing oauth browser session", request);
+        return callbackError(frontend, "missing_browser_session", "missing oauth browser session", request, env);
     }
 
     let providerUser: LinuxDoUserInfo;
@@ -190,7 +192,7 @@ async function callback(
         );
     } catch (error) {
         const codeValue = error instanceof LinuxDoOAuthError ? error.code : "userinfo_failed";
-        return callbackError(frontend, codeValue, errorMessage(error), request);
+        return callbackError(frontend, codeValue, errorMessage(error), request, env);
     }
 
     const users = new D1AuthUserRepository(env.DB);
@@ -200,7 +202,7 @@ async function callback(
         ? stored.bindUserId
         : identityOwner?.id ?? compatOwner?.id ?? null;
     if (stored.intent === "bind_current_user" && targetUserId === null) {
-        return callbackError(frontend, "invalid_state", "invalid oauth bind target", request);
+        return callbackError(frontend, "invalid_state", "invalid oauth bind target", request, env);
     }
 
     const completionResponse = buildCompletionResponse(
@@ -237,9 +239,9 @@ async function callback(
     });
 
     const response = redirectResponse(frontend);
-    appendCookie(response, "oauth_pending_session", pending.sessionToken, OAUTH_COOKIE_PATH, request);
-    appendCookie(response, "oauth_pending_browser_session", stored.browserSessionKey, OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "linuxdo_oauth_state", PROVIDER_COOKIE_PATH, request);
+    appendCookie(response, "oauth_pending_session", pending.sessionToken, OAUTH_COOKIE_PATH, request, env);
+    appendCookie(response, "oauth_pending_browser_session", stored.browserSessionKey, OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "linuxdo_oauth_state", PROVIDER_COOKIE_PATH, request, env);
     return response;
 }
 
@@ -300,15 +302,21 @@ function createAccessService(env: StagedLinuxDoOAuthEnv & { DB: D1Database }, cl
     return new AccessAuthService(users, new Hs256JwtVerifier(secret, clock), tokens, clock);
 }
 
-function callbackError(frontend: string, code: string, message: string, request: Request): Response {
+function callbackError(
+    frontend: string,
+    code: string,
+    message: string,
+    request: Request,
+    env?: CookieEnv
+): Response {
     const url = new URL(frontend);
     const fragment = new URLSearchParams({ error: boundedText(code, 128) || "oauth_error" });
     if (message.trim() !== "") fragment.set("error_message", boundedText(message, 512));
     url.hash = fragment.toString();
     const response = redirectResponse(url.toString());
-    clearCookie(response, "linuxdo_oauth_state", PROVIDER_COOKIE_PATH, request);
-    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "oauth_pending_browser_session", OAUTH_COOKIE_PATH, request);
+    clearCookie(response, "linuxdo_oauth_state", PROVIDER_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_pending_browser_session", OAUTH_COOKIE_PATH, request, env);
     return response;
 }
 
@@ -325,24 +333,26 @@ function redirectResponse(location: string): Response {
     });
 }
 
-function appendCookie(response: Response, name: string, value: string, path: string, request: Request): void {
-    const secure = new URL(request.url).protocol === "https:";
-    response.headers.append("set-cookie", [
-        `${name}=${encodeURIComponent(value)}`,
-        `Path=${path}`,
-        `Max-Age=${COOKIE_TTL_SECONDS}`,
-        "HttpOnly",
-        "SameSite=Lax",
-        ...(secure ? ["Secure"] : [])
-    ].join("; "));
+function appendCookie(
+    response: Response,
+    name: string,
+    value: string,
+    path: string,
+    request: Request,
+    env?: CookieEnv
+): void {
+    response.headers.append("set-cookie", buildSetCookie({
+        name,
+        value,
+        path,
+        maxAgeSeconds: COOKIE_TTL_SECONDS,
+        request,
+        env
+    }));
 }
 
-function clearCookie(response: Response, name: string, path: string, request: Request): void {
-    const secure = new URL(request.url).protocol === "https:";
-    response.headers.append("set-cookie", [
-        `${name}=`, `Path=${path}`, "Max-Age=0", "HttpOnly", "SameSite=Lax",
-        ...(secure ? ["Secure"] : [])
-    ].join("; "));
+function clearCookie(response: Response, name: string, path: string, request: Request, env?: CookieEnv): void {
+    response.headers.append("set-cookie", buildClearCookie({ name, path, request, env }));
 }
 
 function readCookie(request: Request, name: string): string {

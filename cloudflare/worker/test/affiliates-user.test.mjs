@@ -58,9 +58,9 @@ test("user-facing affiliate routes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.equal(j.data.affCode, "TESTCODE1234");
-        assert.equal(j.data.affQuota, 100);
-        assert.equal(j.data.affCount, 3);
+        assert.equal(j.data.aff_code, "TESTCODE1234");
+        assert.equal(j.data.aff_quota, 100);
+        assert.equal(j.data.aff_count, 3);
         assert.ok(Array.isArray(j.data.invitees));
     });
 
@@ -72,9 +72,9 @@ test("user-facing affiliate routes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.ok(typeof j.data.affCode === "string");
-        assert.equal(j.data.affQuota, 0);
-        assert.equal(j.data.affCount, 0);
+        assert.ok(typeof j.data.aff_code === "string");
+        assert.equal(j.data.aff_quota, 0);
+        assert.equal(j.data.aff_count, 0);
     });
 
     await t.test("POST /user/aff/transfer transfers quota to balance", async () => {
@@ -89,7 +89,7 @@ test("user-facing affiliate routes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.equal(j.data.transferredQuota, 50);
+        assert.equal(j.data.transferred_quota, 50);
     });
 
     await t.test("unauthenticated requests get 401", async () => {

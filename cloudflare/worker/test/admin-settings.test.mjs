@@ -262,10 +262,46 @@ test("PUT /api/v1/admin/settings validates TOTP requires encryption key", async 
         })
     });
 
-    const response = await routeRequest(request, env(db));
+    const { TOTP_ENCRYPTION_KEY: _omitted, ...envWithoutTotpKey } = env(db);
+    const response = await routeRequest(request, envWithoutTotpKey);
     assert.equal(response.status, 400);
     const body = await response.json();
     assert.equal(body.reason, "totp_key_required");
+});
+
+test("PUT /api/v1/admin/settings enables TOTP when TOTP_ENCRYPTION_KEY is configured and preserves custom arrays & numeric subscriptions", async () => {
+    const db = createDatabase();
+    await insertUser(db);
+    const token = await createToken(db);
+
+    const customMenus = [{ id: "docs", label: "Docs", url: "/docs", visibility: "user", sort_order: 1 }];
+    const customEndpoints = [{ name: "Compat", endpoint: "/v1", description: "Main" }];
+    const defaultSubs = [{ group_id: 42, validity_days: 30, quota: 100 }];
+
+    const request = new Request("https://edge.example/api/v1/admin/settings", {
+        method: "PUT",
+        headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json"
+        },
+        body: JSON.stringify({
+            totp_enabled: true,
+            custom_menu_items: customMenus,
+            custom_endpoints: customEndpoints,
+            default_subscriptions: defaultSubs,
+            dingtalk_connect_corp_restriction_policy: "internal_only"
+        })
+    });
+
+    const response = await routeRequest(request, env(db));
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.data.totp_enabled, true);
+    assert.equal(body.data.totp_encryption_key_configured, true);
+    assert.deepEqual(body.data.custom_menu_items, customMenus);
+    assert.deepEqual(body.data.custom_endpoints, customEndpoints);
+    assert.deepEqual(body.data.default_subscriptions, defaultSubs);
+    assert.equal(body.data.dingtalk_connect_corp_restriction_policy, "internal_only");
 });
 
 test("PUT /api/v1/admin/settings validates Turnstile requires site key", async () => {

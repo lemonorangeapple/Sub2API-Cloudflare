@@ -15,7 +15,7 @@ const migrations = await Promise.all([
 const JWT_SECRET = "usage-user-test-secret-at-least-32-bytes!!";
 const PASSWORD_HASH = "$2b$10$nOUIs5kJ7naTuTFkBy1veuK0kSxUFXfuaOKdOKf9xYT0KKIGSJwFa";
 const BASE = "https://edge.example";
-const NOW = "2026-07-15T12:00:00.000Z";
+const NOW = new Date().toISOString();
 
 function db() { const d = new SQLiteD1Database(); for (const m of migrations) d.exec(m); return d; }
 function env(d) { return { DB: d, JWT_SECRET, JWT_ACCESS_TOKEN_EXPIRES_SECONDS: "3600", JWT_REFRESH_TOKEN_EXPIRE_DAYS: "30" }; }
@@ -229,6 +229,12 @@ test("user-facing usage routes", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.ok(Array.isArray(j.data.items));
+        assert.equal(j.data.items.length, 1);
+        assert.equal(j.data.items[0].input_tokens, 100);
+        assert.equal(j.data.items[0].output_tokens, 50);
+        assert.equal(j.data.items[0].total_tokens, 150);
+        assert.equal(j.data.items[0].actual_cost, 0.01);
+        assert.equal("inputTokens" in j.data.items[0], false);
     });
 
     await t.test("GET /usage/errors returns empty list for new user", async () => {
@@ -293,6 +299,25 @@ test("user-facing usage routes", async (t) => {
         assert.equal(j.data.platform_quotas.length, 1);
         assert.equal(j.data.platform_quotas[0].platform, "openai");
         assert.equal(j.data.platform_quotas[0].daily_limit_usd, 10.0);
+    });
+
+    await t.test("POST /usage/dashboard/api-keys-usage returns usage for user keys", async () => {
+        const d = db();
+        const uid = await insUser(d);
+        const kid = await insAPIKey(d, { user_id: uid });
+        const tk = await token(d, uid, "user@x.com", "user")();
+
+        const r = await routeRequest(new Request(`${BASE}/api/v1/usage/dashboard/api-keys-usage`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ api_key_ids: [kid] })
+        }), env(d));
+        const j = await r.json();
+        assert.equal(r.status, 200);
+        assert.equal(j.code, 0);
+        assert.equal(typeof j.data.stats, "object");
+        assert.equal(j.data.stats[String(kid)].api_key_id, kid);
+        assert.equal(typeof j.data.stats[String(kid)].total_actual_cost, "number");
     });
 
     await t.test("without auth returns 401", async () => {

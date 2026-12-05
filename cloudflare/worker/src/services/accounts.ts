@@ -1,5 +1,6 @@
 import type { AccountRecord, AccountGroupRecord, MixedChannelRiskRecord } from "../repositories/accounts.ts";
 import { D1AccountRepository } from "../repositories/accounts.ts";
+import { firstRow } from "../repositories/d1.ts";
 import { D1ProxyRepository } from "../repositories/proxies.ts";
 import { D1AdminOAuthService, AdminOAuthError } from "./admin-oauth.ts";
 import type { D1Database, D1Value } from "../types/d1.ts";
@@ -248,29 +249,212 @@ export class D1AccountService {
         return this.toAccountJson(account);
     }
 
+    private resolvePlatformBaseUrl(platform: string, credentials: Record<string, unknown>, extra: Record<string, unknown>): URL {
+        const rawBase = [credentials.base_url, credentials.baseUrl, extra.base_url, extra.baseUrl]
+            .find((value): value is string => typeof value === "string" && value.trim() !== "")
+            ?? (platform === "anthropic"
+                ? "https://api.anthropic.com"
+                : platform === "gemini"
+                    ? "https://generativelanguage.googleapis.com"
+                    : platform === "grok"
+                        ? "https://api.x.ai"
+                        : "https://api.openai.com");
+        return new URL(rawBase);
+    }
+
+    private extractCredentialToken(credentials: Record<string, unknown>): string | undefined {
+        return [credentials.api_key, credentials.apiKey, credentials.access_token, credentials.accessToken, credentials.token]
+            .find((value): value is string => typeof value === "string" && value.trim() !== "");
+    }
+
+    private isOAuthAccount(account: AccountRecord, credentials: Record<string, unknown>): boolean {
+        if (account.type === "oauth" || account.type === "setup-token") return true;
+        return !(typeof credentials.api_key === "string" && credentials.api_key.trim() !== "")
+            && !(typeof credentials.apiKey === "string" && credentials.apiKey.trim() !== "")
+            && typeof credentials.access_token === "string";
+    }
+
     async testConnectivity(id: number): Promise<{ success: boolean; message: string; latency_ms: number }> {
         const account = await this.repo.getById(id);
         if (!account) throw errNotFound();
         const credentials = this.parseJsonObject(account.credentials, "credentials");
         const extra = this.parseJsonObject(account.extra, "extra");
-        const rawBase = [credentials.base_url, credentials.baseUrl, extra.base_url, extra.baseUrl].find((value): value is string => typeof value === "string" && value.trim() !== "")
-            ?? (account.platform === "anthropic" ? "https://api.anthropic.com" : account.platform === "gemini" ? "https://generativelanguage.googleapis.com" : "https://api.openai.com");
-        const target = new URL(rawBase);
-        target.pathname = `${target.pathname.replace(/\/$/, "")}/models`;
-        const token = [credentials.api_key, credentials.apiKey, credentials.access_token, credentials.accessToken, credentials.token].find((value): value is string => typeof value === "string" && value.trim() !== "");
+        const target = this.resolvePlatformBaseUrl(account.platform, credentials, extra);
+        const lowerPath = target.pathname.replace(/\/+$/u, "").toLowerCase();
+        if (account.platform === "gemini") {
+            target.pathname = lowerPath.endsWith("/v1beta/models")
+                ? target.pathname
+                : `${lowerPath.endsWith("/v1beta") ? lowerPath : `${lowerPath}/v1beta`}/models`;
+        } else {
+            target.pathname = lowerPath.endsWith("/v1/models")
+                ? target.pathname
+                : `${lowerPath.endsWith("/v1") ? lowerPath : `${lowerPath}/v1`}/models`;
+        }
+        const token = this.extractCredentialToken(credentials);
         if (!token) throw errBadRequest("Account has no upstream credential");
         const headers = new Headers({ accept: "application/json" });
-        if (account.platform === "anthropic") headers.set("x-api-key", token);
-        else headers.set("authorization", `Bearer ${token}`);
+        const oauth = this.isOAuthAccount(account, credentials);
+        if (account.platform === "anthropic") {
+            headers.set("anthropic-version", "2023-06-01");
+            if (oauth) {
+                headers.set("authorization", `Bearer ${token}`);
+                headers.set("anthropic-beta", "oauth-2025-04-20");
+            } else {
+                headers.set("x-api-key", token);
+            }
+        } else if (account.platform === "gemini" && !oauth) {
+            headers.set("x-goog-api-key", token);
+        } else {
+            headers.set("authorization", `Bearer ${token}`);
+        }
         const started = Date.now();
         try {
-            const response = await fetch(target, { method: "GET", headers });
+            const response = await fetch(target, { method: "GET", headers, signal: AbortSignal.timeout(15000) });
             const latency_ms = Date.now() - started;
             if (!response.ok) return { success: false, message: `Upstream returned HTTP ${response.status}`, latency_ms };
             return { success: true, message: "Account connectivity test succeeded", latency_ms };
         } catch (error) {
             return { success: false, message: error instanceof Error ? error.message : "Upstream request failed", latency_ms: Date.now() - started };
         }
+    }
+
+    async testAccountStream(
+        id: number,
+        input: { model_id?: string; prompt?: string; mode?: string } = {},
+        fetchImpl: typeof fetch = globalThis.fetch
+    ): Promise<Response> {
+        const account = await this.repo.getById(id);
+        if (!account) throw errNotFound();
+        const credentials = this.parseJsonObject(account.credentials, "credentials");
+        const extra = this.parseJsonObject(account.extra, "extra");
+        const token = this.extractCredentialToken(credentials);
+        const modelId = (typeof input.model_id === "string" ? input.model_id.trim() : "")
+            || (PLATFORM_MODELS[account.platform]?.[0] ?? "gpt-4o-mini");
+        const prompt = (typeof input.prompt === "string" && input.prompt.trim() !== "")
+            ? input.prompt.trim()
+            : "Reply with OK.";
+        const oauth = this.isOAuthAccount(account, credentials);
+
+        const encoder = new TextEncoder();
+        const sseLine = (payload: Record<string, unknown>) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+
+        const stream = new ReadableStream<Uint8Array>({
+            start: async (controller) => {
+                try {
+                    controller.enqueue(sseLine({ type: "test_start", model: modelId }));
+                    if (!token) {
+                        controller.enqueue(sseLine({ type: "error", error: "Account has no upstream credential" }));
+                        controller.enqueue(sseLine({ type: "test_complete", success: false, error: "Account has no upstream credential" }));
+                        controller.close();
+                        return;
+                    }
+
+                    const base = this.resolvePlatformBaseUrl(account.platform, credentials, extra);
+                    const basePath = base.pathname.replace(/\/+$/u, "");
+                    const headers = new Headers({
+                        "content-type": "application/json",
+                        accept: "application/json"
+                    });
+
+                    let upstreamUrl: URL;
+                    let bodyPayload: Record<string, unknown>;
+
+                    if (account.platform === "anthropic") {
+                        base.pathname = basePath.endsWith("/v1") ? `${basePath}/messages` : `${basePath}/v1/messages`;
+                        upstreamUrl = base;
+                        headers.set("anthropic-version", "2023-06-01");
+                        if (oauth) {
+                            headers.set("authorization", `Bearer ${token}`);
+                            headers.set("anthropic-beta", "oauth-2025-04-20");
+                        } else {
+                            headers.set("x-api-key", token);
+                        }
+                        bodyPayload = {
+                            model: modelId,
+                            max_tokens: 64,
+                            messages: [{ role: "user", content: prompt }]
+                        };
+                    } else if (account.platform === "gemini") {
+                        const prefix = basePath.endsWith("/v1beta") ? basePath : `${basePath}/v1beta`;
+                        base.pathname = `${prefix}/models/${encodeURIComponent(modelId)}:generateContent`;
+                        upstreamUrl = base;
+                        if (oauth) headers.set("authorization", `Bearer ${token}`);
+                        else headers.set("x-goog-api-key", token);
+                        bodyPayload = {
+                            contents: [{ parts: [{ text: prompt }] }]
+                        };
+                    } else if (account.platform === "openai" && input.mode === "responses") {
+                        base.pathname = basePath.endsWith("/v1") ? `${basePath}/responses` : `${basePath}/v1/responses`;
+                        upstreamUrl = base;
+                        headers.set("authorization", `Bearer ${token}`);
+                        bodyPayload = { model: modelId, input: prompt, max_output_tokens: 64 };
+                    } else {
+                        base.pathname = basePath.endsWith("/v1") ? `${basePath}/chat/completions` : `${basePath}/v1/chat/completions`;
+                        upstreamUrl = base;
+                        headers.set("authorization", `Bearer ${token}`);
+                        bodyPayload = {
+                            model: modelId,
+                            messages: [{ role: "user", content: prompt }],
+                            max_tokens: 64
+                        };
+                    }
+
+                    const resp = await fetchImpl(upstreamUrl.toString(), {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify(bodyPayload),
+                        signal: AbortSignal.timeout(20000)
+                    });
+                    const rawText = await resp.text();
+                    if (!resp.ok) {
+                        const errMsg = `Upstream returned HTTP ${resp.status}: ${rawText.slice(0, 200)}`;
+                        controller.enqueue(sseLine({ type: "error", error: errMsg }));
+                        controller.enqueue(sseLine({ type: "test_complete", success: false, error: errMsg }));
+                        controller.close();
+                        return;
+                    }
+
+                    let replyText = rawText;
+                    try {
+                        const json = JSON.parse(rawText) as Record<string, unknown>;
+                        const choices = Array.isArray(json.choices) ? json.choices as Array<Record<string, unknown>> : [];
+                        const contentArr = Array.isArray(json.content) ? json.content as Array<Record<string, unknown>> : [];
+                        const candidates = Array.isArray(json.candidates) ? json.candidates as Array<Record<string, unknown>> : [];
+                        if (typeof json.output_text === "string") {
+                            replyText = json.output_text;
+                        } else if (choices[0]?.message && typeof (choices[0].message as Record<string, unknown>).content === "string") {
+                            replyText = String((choices[0].message as Record<string, unknown>).content);
+                        } else if (typeof contentArr[0]?.text === "string") {
+                            replyText = String(contentArr[0].text);
+                        } else if (candidates[0]?.content && typeof candidates[0].content === "object") {
+                            const parts = (candidates[0].content as { parts?: Array<{ text?: string }> }).parts;
+                            if (Array.isArray(parts) && typeof parts[0]?.text === "string") replyText = parts[0].text;
+                        }
+                    } catch {
+                        // Use raw text fallback
+                    }
+
+                    if (replyText) {
+                        controller.enqueue(sseLine({ type: "content", text: replyText }));
+                    }
+                    controller.enqueue(sseLine({ type: "test_complete", success: true }));
+                } catch (error) {
+                    const msg = error instanceof Error ? error.message : "Test stream failed";
+                    controller.enqueue(sseLine({ type: "error", error: msg }));
+                    controller.enqueue(sseLine({ type: "test_complete", success: false, error: msg }));
+                } finally {
+                    controller.close();
+                }
+            }
+        });
+
+        return new Response(stream, {
+            status: 200,
+            headers: {
+                "content-type": "text/event-stream; charset=utf-8",
+                "cache-control": "no-cache"
+            }
+        });
     }
 
     async create(input: CreateAccountInput): Promise<Record<string, unknown>> {
@@ -428,17 +612,54 @@ export class D1AccountService {
         return results;
     }
 
-    async batchUpdateCredentials(accountIds: number[], credentials: string, extra?: string): Promise<{ updated: number }> {
-        const updated = await this.repo.batchUpdateCredentials(accountIds, credentials, extra);
-        return { updated };
+    async batchUpdateCredentials(
+        accountIds: number[],
+        fieldOrCreds: string,
+        valueOrExtra?: unknown
+    ): Promise<{ updated: number; success: number; failed: number; results: Array<{ account_id: number; success: boolean; error?: string }> }> {
+        const isMergeField = ["account_uuid", "org_uuid", "intercept_warmup_requests"].includes(fieldOrCreds);
+        const results: Array<{ account_id: number; success: boolean; error?: string }> = [];
+        for (const accountId of accountIds) {
+            try {
+                const existing = await this.repo.getById(accountId);
+                if (!existing) {
+                    results.push({ account_id: accountId, success: false, error: "Account not found" });
+                    continue;
+                }
+                const creds = this.parseJsonObject(existing.credentials, "credentials");
+                const extraObj = this.parseJsonObject(existing.extra, "extra");
+                if (isMergeField) {
+                    creds[fieldOrCreds] = valueOrExtra;
+                    if (fieldOrCreds === "intercept_warmup_requests") {
+                        extraObj.intercept_warmup_requests = valueOrExtra;
+                    }
+                } else {
+                    const parsedCreds = JSON.parse(fieldOrCreds) as Record<string, unknown>;
+                    Object.assign(creds, parsedCreds);
+                    if (typeof valueOrExtra === "string") {
+                        Object.assign(extraObj, JSON.parse(valueOrExtra) as Record<string, unknown>);
+                    }
+                }
+                await this.repo.update(accountId, {
+                    credentials: JSON.stringify(creds),
+                    extra: JSON.stringify(extraObj)
+                });
+                results.push({ account_id: accountId, success: true });
+            } catch (error) {
+                results.push({ account_id: accountId, success: false, error: error instanceof Error ? error.message : "Update failed" });
+            }
+        }
+        const success = results.filter((r) => r.success).length;
+        return { updated: success, success, failed: results.length - success, results };
     }
 
     async getAccountStats(accountId: number): Promise<AccountStats> {
         const existing = await this.repo.getById(accountId);
         if (!existing) throw errNotFound();
+        const all = await this.repo.getWindowStats(accountId, "1970-01-01T00:00:00.000Z");
         return {
-            total_requests: 0,
-            total_cost: 0,
+            total_requests: all.requests,
+            total_cost: all.accountCost,
             current_concurrency: 0,
             active_sessions: 0,
             current_rpm: 0,
@@ -500,17 +721,51 @@ export class D1AccountService {
     async getUsage(accountId: number): Promise<AccountUsageInfo> {
         const existing = await this.repo.getById(accountId);
         if (!existing) throw errNotFound();
-        const zeroUsage: TodayStats = { requests: 0, tokens: 0, cost: 0, actual_cost: 0, user_cost: 0 };
-        const now = new Date().toISOString();
+        const nowMs = Date.now();
+        const now = new Date(nowMs).toISOString();
+        const toTodayStats = (s: { requests: number; tokens: number; accountCost: number; userCost: number }): TodayStats => ({
+            requests: s.requests,
+            tokens: s.tokens,
+            cost: s.accountCost,
+            actual_cost: s.accountCost,
+            user_cost: s.userCost
+        });
+
+        const fiveHourStart = new Date(nowMs - 5 * 3600 * 1000).toISOString();
+        const oneDayStart = new Date(nowMs - 24 * 3600 * 1000).toISOString();
+        const sevenDayStart = new Date(nowMs - 7 * 86400 * 1000).toISOString();
+        const thirtyDayStart = new Date(nowMs - 30 * 86400 * 1000).toISOString();
+
+        const [fiveHourRaw, oneDayRaw, sevenDayRaw, thirtyDayRaw, sonnetRow] = await Promise.all([
+            this.repo.getWindowStats(accountId, fiveHourStart),
+            this.repo.getWindowStats(accountId, oneDayStart),
+            this.repo.getWindowStats(accountId, sevenDayStart),
+            this.repo.getWindowStats(accountId, thirtyDayStart),
+            firstRow<{ requests: number; tokens: number; account_cost: number; user_cost: number }>(
+                this.db,
+                `SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS tokens, COALESCE(SUM(COALESCE(account_stats_cost, total_cost * COALESCE(account_rate_multiplier, 1))), 0) AS account_cost, COALESCE(SUM(actual_cost), 0) AS user_cost FROM usage_logs WHERE account_id = ? AND created_at >= ? AND LOWER(model) LIKE '%sonnet%'`,
+                [accountId, sevenDayStart]
+            )
+        ]);
+
+        const sonnetStats: TodayStats = {
+            requests: sonnetRow?.requests ?? 0,
+            tokens: sonnetRow?.tokens ?? 0,
+            cost: sonnetRow?.account_cost ?? 0,
+            actual_cost: sonnetRow?.account_cost ?? 0,
+            user_cost: sonnetRow?.user_cost ?? 0
+        };
+
         return {
+            source: "passive",
             updated_at: now,
-            five_hour: { utilization: 0, resets_at: null, remaining_seconds: 0, window_stats: zeroUsage },
-            seven_day: { utilization: 0, resets_at: null, remaining_seconds: 0, window_stats: zeroUsage },
-            seven_day_sonnet: { utilization: 0, resets_at: null, remaining_seconds: 0, window_stats: zeroUsage },
-            grok_local_usage: zeroUsage,
-            grok_local_usage_24h: zeroUsage,
-            grok_local_usage_7d: zeroUsage,
-            grok_local_usage_monthly: zeroUsage
+            five_hour: { utilization: 0, resets_at: null, remaining_seconds: 0, window_stats: toTodayStats(fiveHourRaw) },
+            seven_day: { utilization: 0, resets_at: null, remaining_seconds: 0, window_stats: toTodayStats(sevenDayRaw) },
+            seven_day_sonnet: { utilization: 0, resets_at: null, remaining_seconds: 0, window_stats: sonnetStats },
+            grok_local_usage: toTodayStats(oneDayRaw),
+            grok_local_usage_24h: toTodayStats(oneDayRaw),
+            grok_local_usage_7d: toTodayStats(sevenDayRaw),
+            grok_local_usage_monthly: toTodayStats(thirtyDayRaw)
         };
     }
 
@@ -1026,13 +1281,21 @@ export class D1AccountService {
                         }
                     }
                 }
-                const updateInput = {
-                    name: String(entry.name), notes: String(entry.notes ?? ""), platform: String(entry.platform), type: String(entry.type),
-                    credentials: JSON.stringify(entry.credentials ?? {}), extra: JSON.stringify(extra), proxy_id: proxyId,
-                    concurrency: Number(entry.concurrency) || 3, priority: Number(entry.priority) || 50, status: String(entry.status), schedulable: entry.schedulable ? 1 : 0
+                const baseInput = {
+                    name: String(entry.name),
+                    notes: String(entry.notes ?? ""),
+                    platform: String(entry.platform),
+                    type: String(entry.type),
+                    credentials: JSON.stringify(entry.credentials ?? {}),
+                    extra: JSON.stringify(extra),
+                    proxyId,
+                    concurrency: Number(entry.concurrency) || 3,
+                    priority: Number(entry.priority) || 50,
+                    status: String(entry.status),
+                    schedulable: Boolean(entry.schedulable)
                 };
-                if (existing) { await this.update(existing.id, updateInput); item.action = "updated"; updated++; }
-                else { await this.create(updateInput as unknown as CreateAccountInput); item.action = "created"; created++; }
+                if (existing) { await this.update(existing.id, baseInput); item.action = "updated"; updated++; }
+                else { await this.create(baseInput as CreateAccountInput); item.action = "created"; created++; }
             } catch (error) {
                 item.action = "failed"; item.error = error instanceof Error ? error.message : "sync failed"; failed++;
             }

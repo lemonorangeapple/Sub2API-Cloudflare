@@ -6,6 +6,7 @@ import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1RiskControlService, RiskControlError } from "../services/risk-control.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -82,31 +83,31 @@ export async function routeStagedRiskControl(
 
         // GET /PUT / risk-control/config
         if (CONFIG_RE.test(pathname)) {
-            if (method === "GET") return legacySuccess(await svc.getConfig());
+            if (method === "GET") return legacySuccess(toSnakeCase(await svc.getConfig()));
             if (method !== "PUT") return routerError(405, "method_not_allowed", "Use GET or PUT");
             const body = await request.json() as Record<string, unknown>;
             if (!body || typeof body !== "object") return legacyError(400, "Invalid request body", "INVALID_BODY");
-            return legacySuccess(await svc.updateConfig(body));
+            return legacySuccess(toSnakeCase(await svc.updateConfig(body)));
         }
 
         // POST / risk-control/api-keys/test
         if (API_KEYS_TEST_RE.test(pathname)) {
             if (method !== "POST") return routerError(405, "method_not_allowed", "Use POST");
             const body = await request.json() as Record<string, unknown>;
-            return legacySuccess(await svc.testAPIKeys({
+            return legacySuccess(toSnakeCase(await svc.testAPIKeys({
                 api_keys: Array.isArray(body.api_keys) ? body.api_keys.map(String) : undefined,
                 base_url: typeof body.base_url === "string" ? body.base_url : undefined,
                 model: typeof body.model === "string" ? body.model : undefined,
                 timeout_ms: typeof body.timeout_ms === "number" ? body.timeout_ms : undefined,
                 prompt: typeof body.prompt === "string" ? body.prompt : undefined,
                 images: Array.isArray(body.images) ? body.images.map(String) : undefined,
-            }));
+            })));
         }
 
         // GET / risk-control/status
         if (STATUS_RE.test(pathname)) {
             if (method !== "GET") return routerError(405, "method_not_allowed", "Use GET");
-            return legacySuccess(await svc.getStatus());
+            return legacySuccess(toSnakeCase(await svc.getStatus()));
         }
 
         // GET / risk-control/logs
@@ -123,29 +124,34 @@ export async function routeStagedRiskControl(
                 to: url.searchParams.get("to") ?? undefined,
                 page, pageSize,
             });
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize });
+            return legacySuccess({ items: toSnakeCase(result.items), total: result.total, page: result.page, page_size: result.pageSize });
         }
 
         // POST / risk-control/users/:id/unban
         const unbanMatch = USERS_UNBAN_RE.exec(pathname);
         if (unbanMatch !== null) {
             if (method !== "POST") return routerError(405, "method_not_allowed", "Use POST");
-            return legacySuccess(await svc.unbanUser(Number(unbanMatch[1])));
+            return legacySuccess(toSnakeCase(await svc.unbanUser(Number(unbanMatch[1]))));
         }
 
         // DELETE / risk-control/hashes/all
         if (HASHES_ALL_RE.test(pathname)) {
             if (method !== "DELETE") return routerError(405, "method_not_allowed", "Use DELETE");
-            return legacySuccess(await svc.clearFlaggedHashes());
+            return legacySuccess(toSnakeCase(await svc.clearFlaggedHashes()));
         }
 
         // DELETE / risk-control/hashes
         if (HASHES_RE.test(pathname)) {
             if (method !== "DELETE") return routerError(405, "method_not_allowed", "Use DELETE");
-            const body = await request.json() as Record<string, unknown>;
-            const inputHash = String(body.input_hash ?? "");
+            let body: Record<string, unknown> = {};
+            try {
+                body = await request.json() as Record<string, unknown>;
+            } catch {
+                body = {};
+            }
+            const inputHash = String(body?.input_hash ?? url.searchParams.get("input_hash") ?? "").trim();
             if (!inputHash) return legacyError(400, "input_hash is required", "MISSING_HASH");
-            return legacySuccess(await svc.deleteFlaggedHash(inputHash));
+            return legacySuccess(toSnakeCase(await svc.deleteFlaggedHash(inputHash)));
         }
 
         return routerError(405, "method_not_allowed", `${method} ${pathname} is not supported`);

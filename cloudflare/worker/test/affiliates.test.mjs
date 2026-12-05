@@ -109,7 +109,7 @@ test("affiliate management", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.userId, uid);
+        assert.equal(j.data.user_id, uid);
     });
 
     await t.test("DELETE /admin/affiliates/users/:user_id clears settings", async () => {
@@ -121,7 +121,7 @@ test("affiliate management", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.userId, uid);
+        assert.equal(j.data.user_id, uid);
     });
 
     await t.test("GET /admin/affiliates/users/:user_id/overview returns 404 for non-existent", async () => {
@@ -137,8 +137,8 @@ test("affiliate management", async (t) => {
         const r = await routeRequest(new Request(`${BASE}${URL_PREFIX}/users/${uid}/overview`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.userId, uid);
-        assert.equal(j.data.affCode, "OVW12345");
+        assert.equal(j.data.user_id, uid);
+        assert.equal(j.data.aff_code, "OVW12345");
     });
 
     await t.test("GET /admin/affiliates/invites returns empty", async () => {

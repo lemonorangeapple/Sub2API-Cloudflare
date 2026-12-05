@@ -6,6 +6,7 @@ import { RuleError, D1ErrorPassthroughRuleService } from "../services/error-pass
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -87,7 +88,7 @@ export async function routeStagedErrorPassthroughRules(
         // GET /api/v1/admin/error-passthrough-rules
         if (path === RULES_PATH && request.method === "GET") {
             const rules = await service.list();
-            return legacySuccess(rules);
+            return legacySuccess(toSnakeCase(rules));
         }
 
         // POST /api/v1/admin/error-passthrough-rules
@@ -111,14 +112,14 @@ export async function routeStagedErrorPassthroughRules(
                 skipMonitoring: body.skip_monitoring as boolean | undefined,
                 description: body.description as string | null | undefined,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         // GET /api/v1/admin/error-passthrough-rules/:id
         if (ruleIdMatch !== null && request.method === "GET") {
             const id = Number(ruleIdMatch[1]);
             const rule = await service.getById(id);
-            return legacySuccess(rule);
+            return legacySuccess(toSnakeCase(rule));
         }
 
         // PUT /api/v1/admin/error-passthrough-rules/:id
@@ -143,7 +144,7 @@ export async function routeStagedErrorPassthroughRules(
                 skipMonitoring: body.skip_monitoring as boolean | undefined,
                 description: body.description as string | null | undefined,
             });
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         // DELETE /api/v1/admin/error-passthrough-rules/:id

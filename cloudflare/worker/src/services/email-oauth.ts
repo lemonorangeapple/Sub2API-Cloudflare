@@ -23,6 +23,8 @@ export interface EmailOAuthState {
     redirectTo: string;
     promoCode: string;
     affiliateCode: string;
+    intent?: "login" | "bind_current_user";
+    bindUserId?: number | null;
 }
 
 export interface EmailOAuthProfile {

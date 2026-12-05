@@ -230,7 +230,7 @@ npx wrangler secret put CORS_ALLOWED_ORIGINS
 
 > **注意**：如果前端和 Worker 在同一域名下（如通过 Cloudflare 路由配置），则无需设置此变量。
 
-### 第五步：部署 Worker
+### 第六步：部署 Worker
 
 ```bash
 cd cloudflare/worker
@@ -239,7 +239,7 @@ npx wrangler deploy
 
 部署后获得 Worker URL，例如：`https://sub2api-router.your-subdomain.workers.dev`
 
-### 第六步：部署前端到 Cloudflare Pages
+### 第七步：部署前端到 Cloudflare
 
 ```bash
 cd frontend
@@ -247,29 +247,29 @@ cd frontend
 # 设置 Worker API 地址（替换为你的实际 Worker URL）
 WORKER_URL="https://sub2api-router.your-subdomain.workers.dev/api/v1"
 
-# 构建时注入 API 地址
-VITE_API_BASE_URL="$WORKER_URL"
+# 构建时注入 API 地址并导出环境变量
+export VITE_API_BASE_URL="$WORKER_URL"
 
 pnpm build
 
-# 部署到 Cloudflare Pages
-npx wrangler pages deploy dist --project-name=sub2api-frontend
+# 使用 Cloudflare Workers Assets 部署（对应 frontend/wrangler.toml）
+npx wrangler deploy
 ```
 
-或者通过 Cloudflare Dashboard 配置：
-1. 在 Pages 项目设置中添加环境变量 `VITE_API_BASE_URL`，值为 Worker URL（如 `https://sub2api-router.xxx.workers.dev/api/v1`）
+或者通过 Cloudflare Pages / Workers Git 集成配置：
+1. 在项目构建设置中添加环境变量 `VITE_API_BASE_URL`，值为 Worker URL（如 `https://sub2api-router.xxx.workers.dev/api/v1`）
 2. 设置构建命令为 `cd frontend && pnpm install && pnpm build`，输出目录为 `frontend/dist`
 3. 每次 Git 推送自动触发构建，环境变量自动注入
 
 > **注意**：`VITE_API_BASE_URL` 会被 Vite 在构建时编译进静态资源。如果部署后需要更改 Worker 地址，必须重新构建前端。
 
-### 第七步：绑定自定义域名（推荐）
+### 第八步：绑定自定义域名（推荐）
 
 1. 在 Cloudflare Dashboard 中为 Worker 添加自定义域名路由（如 `api.yourdomain.com`）
-2. 在 Pages 项目中添加自定义域名（如 `yourdomain.com`）
-3. 更新 Pages 环境变量 `VITE_API_BASE_URL` 为新的 Worker 域名（如 `https://api.yourdomain.com`），然后重新构建部署
+2. 为前端 Worker / Pages 项目添加自定义域名（如 `yourdomain.com`）
+3. 更新环境变量 `VITE_API_BASE_URL` 为新的 Worker 域名（如 `https://api.yourdomain.com`），然后重新构建部署
 
-### 第八步：初始化系统
+### 第九步：初始化系统
 
 访问前端页面，完成首次设置向导：
 - 创建管理员账号

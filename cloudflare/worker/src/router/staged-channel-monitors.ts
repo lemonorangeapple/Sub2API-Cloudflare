@@ -6,6 +6,7 @@ import { ChannelMonitorError, D1ChannelMonitorService } from "../services/channe
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -49,10 +50,11 @@ function parseOptionalString(url: URL, key: string): string | undefined {
     return value !== null && value.trim() !== "" ? value.trim() : undefined;
 }
 
-async function runMonitorChecks(
+export async function runMonitorChecks(
     db: D1Database,
     monitorId: number,
-    clock: () => number
+    clock: () => number,
+    fetchImpl: typeof fetch = globalThis.fetch
 ): Promise<Array<Record<string, unknown>>> {
     const row = await db.prepare("SELECT * FROM channel_monitors WHERE id = ?").bind(monitorId).first() as {
         endpoint: string; api_key_encrypted: string; primary_model: string; extra_models: string;
@@ -92,7 +94,7 @@ async function runMonitorChecks(
                 : { model, messages: [{ role: "user", content: "ping" }], max_tokens: 1, ...override };
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 5000);
-            const response = await fetch(row.endpoint, {
+            const response = await fetchImpl(row.endpoint, {
                 method: "POST",
                 headers: { authorization: `Bearer ${row.api_key_encrypted}`, "content-type": "application/json", ...headers },
                 body: JSON.stringify(body),
@@ -179,7 +181,7 @@ export async function routeStagedChannelMonitors(
                 enabled = v === "true" || v === "1" || v === "yes";
             }
             const result = await service.list({ page, pageSize, provider, enabled, search });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess({ items: toSnakeCase(result.items), total: result.total, page, page_size: pageSize });
         }
 
         // POST /api/v1/admin/channel-monitors — create
@@ -212,14 +214,14 @@ export async function routeStagedChannelMonitors(
                 bodyOverride: typeof body.body_override === "object" ? body.body_override as Record<string, unknown> : undefined,
                 createdBy: auth.userId,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         // GET /api/v1/admin/channel-monitors/:id
         if (monitorIdMatch !== null && request.method === "GET") {
             const id = Number(monitorIdMatch[1]);
             const monitor = await service.getById(id);
-            return legacySuccess(monitor);
+            return legacySuccess(toSnakeCase(monitor));
         }
 
         // PUT /api/v1/admin/channel-monitors/:id
@@ -247,7 +249,7 @@ export async function routeStagedChannelMonitors(
                 bodyOverrideMode: typeof body.body_override_mode === "string" ? body.body_override_mode : undefined,
                 bodyOverride: typeof body.body_override === "object" ? body.body_override as Record<string, unknown> : undefined,
             });
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         // DELETE /api/v1/admin/channel-monitors/:id
@@ -263,7 +265,7 @@ export async function routeStagedChannelMonitors(
             const limit = parseOptionalInt(url, "limit") ?? 100;
             const model = parseOptionalString(url, "model");
             const result = await service.listHistory(id, limit, model);
-            return legacySuccess(result.items);
+            return legacySuccess(toSnakeCase(result.items));
         }
 
         return legacyError(405, "method_not_allowed", "Method not allowed");

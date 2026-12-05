@@ -56,6 +56,7 @@ import { routeStagedWeChatOAuth, type StagedWeChatOAuthEnv } from "./router/stag
 import { PROXY_HOP_HEADER } from "./routes.ts";
 import { routeGateway } from "./router/gateway.ts";
 import { routeStagedPaymentWebhook, type StagedPaymentWebhookEnv } from "./router/staged-payment-webhook.ts";
+import { runScheduledMaintenance } from "./services/cron-tasks.ts";
 import { AuthenticationEmailTaskConsumer, type EmailConsumerResult } from "./services/email-task-consumer.ts";
 import { AesGcmEmailSecretCipher } from "./services/email-task-producer.ts";
 import { WorkerSmtpEmailSender, type SmtpSocketConnector } from "./services/smtp-email-sender.ts";
@@ -128,17 +129,24 @@ export interface ExecutionContextLike {
     waitUntil(promise: Promise<unknown>): void;
 }
 
+function hasWildcardOrigin(env: Env): boolean {
+    return (env.CORS_ALLOWED_ORIGINS ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .includes("*");
+}
+
 function addCORSHeaders(response: Response, request: Request, env: Env): Response {
     const origin = request.headers.get("Origin") ?? "";
     if (!isOriginAllowed(origin, env)) {
         return response;
     }
-    const allowAll = env.CORS_ALLOWED_ORIGINS?.includes("*") ?? false;
+    const allowAll = hasWildcardOrigin(env);
     const newHeaders = new Headers(response.headers);
     const corsHeaders = buildCORSHeaders(origin, allowAll, true);
-    for (const [key, value] of Object.entries(corsHeaders)) {
+    new Headers(corsHeaders).forEach((value, key) => {
         newHeaders.set(key, value);
-    }
+    });
     return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -160,7 +168,7 @@ function healthResponse(method: string): Response {
     });
 }
 
-export async function routeRequest(request: Request, env: Env): Promise<Response> {
+export async function routeRequest(request: Request, env: Env, ctx?: ExecutionContextLike): Promise<Response> {
     const url = new URL(request.url);
 
     // Handle CORS preflight (OPTIONS) early before any routing
@@ -169,10 +177,12 @@ export async function routeRequest(request: Request, env: Env): Promise<Response
         if (isOriginAllowed(origin, env)) {
             return new Response(null, {
                 status: 204,
-                headers: buildCORSHeaders(origin, env.CORS_ALLOWED_ORIGINS?.includes("*") ?? false, true),
+                headers: buildCORSHeaders(origin, hasWildcardOrigin(env), true),
             });
         }
-        // If origin not allowed or no CORS config, fall through to normal routing
+        if (origin !== "") {
+            return new Response(null, { status: 403 });
+        }
     }
 
     if (url.pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
@@ -193,7 +203,7 @@ export async function routeRequest(request: Request, env: Env): Promise<Response
         return addCORSHeaders(routerError(508, "proxy_loop_detected", "The request has already passed through this router"), request, env);
     }
 
-    const gatewayResponse = await routeGateway(request, env);
+    const gatewayResponse = await routeGateway(request, env, ctx);
     if (gatewayResponse !== null) return addCORSHeaders(gatewayResponse, request, env);
 
     const paymentWebhookResponse = await routeStagedPaymentWebhook(request, env);
@@ -298,8 +308,8 @@ function readBatchSize(value: string | undefined): number {
 }
 
 export default {
-    fetch(request: Request, env: Env): Promise<Response> {
-        return routeRequest(request, env);
+    fetch(request: Request, env: Env, ctx?: ExecutionContextLike): Promise<Response> {
+        return routeRequest(request, env, ctx);
     },
 
     scheduled(controller: ScheduledController, env: Env, context: ExecutionContextLike): void {
@@ -310,6 +320,15 @@ export default {
                 })
                 .catch(() => {
                     console.error("scheduled email batch failed");
+                })
+        );
+        context.waitUntil(
+            runScheduledMaintenance(env, controller.scheduledTime)
+                .then((result) => {
+                    console.log("scheduled maintenance completed", result);
+                })
+                .catch(() => {
+                    console.error("scheduled maintenance failed");
                 })
         );
     }

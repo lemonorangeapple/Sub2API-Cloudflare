@@ -40,8 +40,8 @@ test("admin channel pricing endpoints", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.equal(j.data.found, true);
-        assert.equal(typeof j.data.inputPrice, "number");
-        assert.equal(typeof j.data.outputPrice, "number");
+        assert.equal(typeof j.data.input_price, "number");
+        assert.equal(typeof j.data.output_price, "number");
     });
 
     await t.test("GET /admin/channels/model-pricing returns found=false for unknown model", async () => {

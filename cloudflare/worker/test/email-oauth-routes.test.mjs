@@ -4,6 +4,8 @@ import test from "node:test";
 
 import { routeStagedEmailOAuth, STAGED_EMAIL_OAUTH_PATHS } from "../src/router/staged-email-oauth.ts";
 import { routeStagedPendingOAuth, STAGED_PENDING_OAUTH_PATHS } from "../src/router/staged-pending-oauth.ts";
+import { Hs256JwtSigner } from "../src/services/jwt.ts";
+import { legacyTokenVersion } from "../src/utils/crypto.ts";
 import { SQLiteD1Database } from "./sqlite-d1.mjs";
 
 const migrations = await Promise.all([
@@ -168,4 +170,56 @@ test("email OAuth callback rejects wrong browser state before provider exchange"
     assert.match(new URL(callback.headers.get("location")).hash, /invalid_state/u);
     assert.equal(fetched, false);
     assert.equal((await db.prepare(`SELECT COUNT(*) AS count FROM pending_auth_sessions`).first()).count, 0);
+});
+
+test("GitHub /bind/start binds identity to currently authenticated user on callback", async () => {
+    const db = database();
+    await configure(db, "github");
+    const created = await db.prepare(`
+        INSERT INTO users (
+            created_at, updated_at, email, password_hash, role, status,
+            username, signup_source, token_version
+        ) VALUES (?, ?, 'bindme@example.com', 'bind-hash', 'user', 'active', 'BindMe', 'email', 0)
+    `).bind(NOW_ISO, NOW_ISO).run();
+    const userId = Number(created.meta.last_row_id);
+    const signer = new Hs256JwtSigner("email-oauth-route-secret-that-is-at-least-32-bytes", 3600, () => NOW);
+    const tv = await legacyTokenVersion("bindme@example.com", "bind-hash", 0n);
+    const accessToken = (await signer.sign({ id: userId, email: "bindme@example.com", role: "user", tokenVersion: tv })).token;
+
+    const opaque = ["i".repeat(64), "j".repeat(64), "k".repeat(48)];
+    const dependencies = {
+        clock: () => NOW,
+        opaqueTokenFactory: () => opaque.shift(),
+        fetchImplementation: providerFetch("github", "other-gh-email@example.com")
+    };
+    const start = await routeStagedEmailOAuth(
+        new Request(`https://api.example${STAGED_EMAIL_OAUTH_PATHS.githubBindStart}?redirect=%2Fprofile`, {
+            headers: { cookie: `oauth_bind_access_token=${accessToken}` }
+        }),
+        env(db, "github"),
+        dependencies
+    );
+    assert.equal(start.status, 302);
+    const callback = await routeStagedEmailOAuth(
+        new Request(`https://api.example${STAGED_EMAIL_OAUTH_PATHS.githubCallback}?code=code&state=${"i".repeat(64)}`, {
+            headers: { cookie: cookieHeader(start) }
+        }),
+        env(db, "github"),
+        dependencies
+    );
+    assert.equal(callback.status, 302);
+    const exchanged = await routeStagedPendingOAuth(
+        new Request(`https://api.example${STAGED_PENDING_OAUTH_PATHS.exchange}`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: cookieHeader(callback) },
+            body: "{}"
+        }),
+        env(db, "github"),
+        { clock: () => NOW, nonceFactory: () => "github-bind-exchange" }
+    );
+    const body = await exchanged.json();
+    assert.equal(body.code, 0, JSON.stringify(body));
+    const identity = await db.prepare(`SELECT user_id AS userId, provider_type AS providerType FROM auth_identities`).first();
+    assert.equal(identity.userId, userId);
+    assert.equal(identity.providerType, "github");
 });

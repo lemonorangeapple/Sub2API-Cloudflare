@@ -700,7 +700,7 @@ export class D1OpsRepositoryImpl implements D1OpsRepository {
             this.#db, `SELECT duration_ms FROM usage_logs WHERE created_at >= ? AND duration_ms IS NOT NULL`, [hourAgo]
         );
         const latencies = rows.map((r) => r.duration_ms).sort((a, b) => a - b);
-        if (latencies.length === 0) return { buckets: [], percentiles: {} };
+        if (latencies.length === 0) return { buckets: [], percentiles: { p50: 0, p75: 0, p90: 0, p95: 0, p99: 0 } };
 
         const ranges = [0, 100, 200, 500, 1000, 2000, 5000, 10000, 30000];
         const buckets = ranges.map((min, i) => {

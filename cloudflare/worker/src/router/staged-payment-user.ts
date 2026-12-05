@@ -4,7 +4,13 @@ import { AccessAuthError, AccessAuthService } from "../services/access-auth.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1PaymentUserService, PaymentUserError } from "../services/payment-user.ts";
+import {
+    WeChatPaymentOAuthError,
+    WeChatPaymentResumeService,
+    resolvePaymentResumeKeys,
+} from "../services/wechat-payment-oauth.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -26,12 +32,15 @@ const ORDERS_ID_CANCEL = /^\/api\/v1\/payment\/orders\/(\d+)\/cancel$/u;
 const ORDERS_ID_REFUND = /^\/api\/v1\/payment\/orders\/(\d+)\/refund-request$/u;
 const PUBLIC_VERIFY = "/api/v1/payment/public/orders/verify";
 const PUBLIC_RESOLVE = "/api/v1/payment/public/orders/resolve";
+const PAYMENT_PRESERVE_MAP_KEYS = new Set(["methods"]);
 
 export interface StagedPaymentUserEnv {
     DB?: D1Database;
     JWT_SECRET?: string;
     JWT_ACCESS_TOKEN_EXPIRES_SECONDS?: string;
     JWT_REFRESH_TOKEN_EXPIRE_DAYS?: string;
+    PAYMENT_RESUME_SIGNING_KEY?: string;
+    TOTP_ENCRYPTION_KEY?: string;
 }
 
 export interface StagedPaymentUserDependencies {
@@ -55,6 +64,27 @@ function parseOptionalInt(url: URL, key: string): number | undefined {
 function parseQueryString(url: URL, key: string): string | undefined {
     const value = url.searchParams.get(key);
     return value !== null && value.trim() !== "" ? value.trim() : undefined;
+}
+
+function resolveResumeKeysWithFallback(env: StagedPaymentUserEnv): {
+    signingKey: Uint8Array;
+    verifyFallbacks: Uint8Array[];
+} {
+    try {
+        return resolvePaymentResumeKeys(env);
+    } catch (error) {
+        if (
+            error instanceof WeChatPaymentOAuthError &&
+            error.code === "payment_resume_not_configured" &&
+            env.JWT_SECRET?.trim()
+        ) {
+            return {
+                signingKey: new TextEncoder().encode(env.JWT_SECRET.trim()),
+                verifyFallbacks: [],
+            };
+        }
+        throw error;
+    }
 }
 
 async function authenticateUser(
@@ -118,17 +148,40 @@ export async function routeStagedPaymentUser(
 
         // POST /api/v1/payment/public/orders/verify — public order verify (DB only)
         if (path === PUBLIC_VERIFY && request.method === "POST") {
-            const body = await request.json() as Record<string, unknown>;
-            if (!body || typeof body.out_trade_no !== "string") {
+            const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+            if (!body || typeof body.out_trade_no !== "string" || body.out_trade_no.trim() === "") {
                 return legacyError(400, "out_trade_no is required", "INVALID_BODY");
             }
             const service = new D1PaymentUserService(env.DB);
-            const order = await service["orderRepo"].getByOutTradeNo(body.out_trade_no);
-            if (!order) return legacyError(404, "Order not found", "NOT_FOUND");
+            const order = await service.verifyPublicOrder(body.out_trade_no.trim());
             return legacySuccess({
                 out_trade_no: order.outTradeNo,
                 status: order.status,
-                paid: order.status === "PAID" || order.status === "COMPLETED" || order.status === "PROCESSING",
+                paid: order.status === "PAID" || order.status === "COMPLETED",
+                created_at: order.createdAt,
+                expires_at: order.expiresAt,
+                paid_at: order.paidAt,
+                completed_at: order.completedAt,
+            });
+        }
+
+        // POST /api/v1/payment/public/orders/resolve — resolve order via signed resume token
+        if (path === PUBLIC_RESOLVE && request.method === "POST") {
+            const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+            const resumeToken = typeof body?.resume_token === "string" ? body.resume_token.trim() : "";
+            if (!resumeToken) {
+                return legacyError(400, "resume_token is required", "INVALID_BODY");
+            }
+            const keys = resolveResumeKeysWithFallback(env);
+            const resumeService = new WeChatPaymentResumeService(keys.signingKey, keys.verifyFallbacks, clock);
+            const claims = await resumeService.parse(resumeToken);
+            const service = new D1PaymentUserService(env.DB);
+            const outTradeNo = typeof body.out_trade_no === "string" ? body.out_trade_no.trim() : undefined;
+            const order = await service.resolvePublicOrderByResumeClaims(claims, outTradeNo);
+            return legacySuccess({
+                out_trade_no: order.outTradeNo,
+                status: order.status,
+                paid: order.status === "PAID" || order.status === "COMPLETED",
                 created_at: order.createdAt,
                 expires_at: order.expiresAt,
                 paid_at: order.paidAt,
@@ -140,28 +193,28 @@ export async function routeStagedPaymentUser(
         if (path === CONFIG_PATH && request.method === "GET") {
             const service = new D1PaymentUserService(env.DB);
             const cfg = await service.getConfig();
-            return legacySuccess(cfg);
+            return legacySuccess(toSnakeCase(cfg));
         }
 
         // GET /api/v1/payment/plans — public plans (no auth needed)
         if (path === PLANS_PATH && request.method === "GET") {
             const service = new D1PaymentUserService(env.DB);
             const plans = await service.getPlans();
-            return legacySuccess(plans);
+            return legacySuccess(plans.map((p) => toSnakeCase(p)));
         }
 
         // GET /api/v1/payment/limits — public limits (no auth needed)
         if (path === LIMITS_PATH && request.method === "GET") {
             const service = new D1PaymentUserService(env.DB);
             const limits = await service.getLimits();
-            return legacySuccess(limits);
+            return legacySuccess(toSnakeCase(limits, PAYMENT_PRESERVE_MAP_KEYS));
         }
 
         // GET /api/v1/payment/checkout-info — public checkout info (no auth needed)
         if (path === CHECKOUT_PATH && request.method === "GET") {
             const service = new D1PaymentUserService(env.DB);
             const info = await service.getCheckoutInfo();
-            return legacySuccess(info);
+            return legacySuccess(toSnakeCase(info, PAYMENT_PRESERVE_MAP_KEYS));
         }
 
         // --- AUTHENTICATED ROUTES ---
@@ -219,7 +272,7 @@ export async function routeStagedPaymentUser(
                 srcUrl: request.url,
                 returnUrl,
             });
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // POST /api/v1/payment/orders/verify — verify order by out_trade_no
@@ -229,7 +282,7 @@ export async function routeStagedPaymentUser(
                 return legacyError(400, "out_trade_no is required", "INVALID_BODY");
             }
             const order = await service.verifyOrder(body.out_trade_no, auth.userId);
-            return legacySuccess(order);
+            return legacySuccess(toSnakeCase(order));
         }
 
         // GET /api/v1/payment/orders/my — list my orders
@@ -241,7 +294,7 @@ export async function routeStagedPaymentUser(
             const paymentType = parseQueryString(url, "payment_type");
             const result = await service.getMyOrders({ userId: auth.userId, page, pageSize, status, orderType, paymentType });
             return legacySuccess({
-                items: result.items,
+                items: result.items.map((item) => toSnakeCase(item)),
                 total: result.total,
                 page: result.page,
                 page_size: result.pageSize,
@@ -252,7 +305,7 @@ export async function routeStagedPaymentUser(
         if (idMatch !== null && request.method === "GET" && !cancelMatch && !refundMatch) {
             const id = Number(idMatch[1]);
             const order = await service.getOrder(id, auth.userId);
-            return legacySuccess(order);
+            return legacySuccess(toSnakeCase(order));
         }
 
         // POST /api/v1/payment/orders/:id/cancel — cancel order
@@ -280,6 +333,7 @@ export async function routeStagedPaymentUser(
         return null;
     } catch (error: unknown) {
         if (error instanceof AccessAuthError) return middlewareAuthError(401, error.code, error.message);
+        if (error instanceof WeChatPaymentOAuthError) return legacyError(error.status, error.message, error.code);
         if (error instanceof PaymentUserError) return legacyError(error.status, error.message, error.code);
         return legacyInternalError();
     }

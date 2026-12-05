@@ -6,6 +6,7 @@ import { AffiliateError, D1AffiliateService } from "../services/affiliates.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -75,12 +76,12 @@ export async function routeStagedAffiliatesUser(
 
         if (path === AFF_PATH && request.method === "GET") {
             const detail = await svc.getAffiliateDetail(auth.userId);
-            return legacySuccess(detail);
+            return legacySuccess(toSnakeCase(detail));
         }
 
         if (path === AFF_TRANSFER_PATH && request.method === "POST") {
             const result = await svc.transferAffiliateQuota(auth.userId);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         return routerError(405, "method_not_allowed", "Method not allowed for this affiliate route");

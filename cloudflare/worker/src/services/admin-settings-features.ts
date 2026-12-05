@@ -171,17 +171,123 @@ export class D1AdminSettingsFeatureService {
         const obj = parseJsonSetting(raw);
         const providers = Array.isArray(obj.providers) ? (obj.providers as Record<string, unknown>[]).map((p) => ({
             type: p.type ?? "",
-            apiKeyConfigured: typeof p.api_key === "string" && p.api_key.length > 0,
-            quotaLimit: p.quota_limit ?? null,
-            proxyId: p.proxy_id ?? null,
-            expiresAt: p.expires_at ?? null,
+            api_key: "",
+            api_key_configured: typeof p.api_key === "string" && p.api_key.length > 0,
+            quota_limit: p.quota_limit ?? null,
+            subscribed_at: p.subscribed_at ?? null,
+            quota_used: typeof p.quota_used === "number" ? p.quota_used : 0,
+            proxy_id: p.proxy_id ?? null,
+            expires_at: p.expires_at ?? null,
         })) : [];
         return { enabled: obj.enabled === true, providers };
     }
 
     async setWebSearchEmulation(input: { enabled: boolean; providers: unknown[] }): Promise<{ enabled: boolean; providers: unknown[] }> {
-        const settings = { enabled: input.enabled, providers: input.providers ?? [] };
+        const existingRaw = (await this.#repo.getMany(["web_search_emulation_config"]))["web_search_emulation_config"];
+        const existingObj = parseJsonSetting(existingRaw);
+        const existingByType = new Map<string, Record<string, unknown>>();
+        if (Array.isArray(existingObj.providers)) {
+            for (const p of existingObj.providers as Record<string, unknown>[]) {
+                if (typeof p?.type === "string" && p.type) existingByType.set(p.type, p);
+            }
+        }
+        const incoming = Array.isArray(input.providers) ? input.providers : [];
+        const merged = incoming
+            .filter((p): p is Record<string, unknown> => p !== null && typeof p === "object")
+            .map((p) => {
+                const type = typeof p.type === "string" ? p.type : "";
+                const prev = existingByType.get(type);
+                const incomingKey = typeof p.api_key === "string" ? p.api_key.trim() : "";
+                return {
+                    ...p,
+                    type,
+                    api_key: incomingKey || (typeof prev?.api_key === "string" ? prev.api_key : ""),
+                    quota_used: typeof p.quota_used === "number" ? p.quota_used : (typeof prev?.quota_used === "number" ? prev.quota_used : 0),
+                };
+            });
+        const settings = { enabled: input.enabled, providers: merged };
         await this.#repo.upsertMany({ web_search_emulation_config: JSON.stringify(settings) }, new Date().toISOString());
         return this.getWebSearchEmulation();
+    }
+
+    async testWebSearchEmulation(
+        query: string,
+        fetchImpl: typeof fetch = globalThis.fetch
+    ): Promise<{ provider: string; query: string; results: Array<{ url: string; title: string; snippet: string; page_age?: string }> }> {
+        const trimmed = query.trim();
+        if (!trimmed) {
+            throw new AdminSettingsFeatureError(400, "WEB_SEARCH_QUERY_REQUIRED", "Search query is required");
+        }
+        const raw = (await this.#repo.getMany(["web_search_emulation_config"]))["web_search_emulation_config"];
+        const obj = parseJsonSetting(raw);
+        const providers = Array.isArray(obj.providers) ? (obj.providers as Record<string, unknown>[]) : [];
+        const active = providers.find((p) => typeof p.api_key === "string" && p.api_key.trim() !== "");
+        if (!active) {
+            throw new AdminSettingsFeatureError(400, "WEB_SEARCH_NO_PROVIDER", "No configured web search provider with an API key");
+        }
+        const providerType = String(active.type ?? "brave").toLowerCase();
+        const apiKey = String(active.api_key).trim();
+
+        if (providerType === "tavily") {
+            const resp = await fetchImpl("https://api.tavily.com/search", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ api_key: apiKey, query: trimmed, max_results: 5 }),
+                signal: AbortSignal.timeout(10000),
+            });
+            if (!resp.ok) {
+                throw new AdminSettingsFeatureError(502, "WEB_SEARCH_TEST_FAILED", `Tavily API returned HTTP ${resp.status}`);
+            }
+            const data = await resp.json() as { results?: Array<Record<string, unknown>> };
+            const results = Array.isArray(data.results) ? data.results.map((r) => ({
+                url: String(r.url ?? ""),
+                title: String(r.title ?? ""),
+                snippet: String(r.content ?? r.snippet ?? ""),
+            })) : [];
+            return { provider: "tavily", query: trimmed, results };
+        }
+
+        const searchUrl = new URL("https://api.search.brave.com/res/v1/web/search");
+        searchUrl.searchParams.set("q", trimmed);
+        searchUrl.searchParams.set("count", "5");
+        const resp = await fetchImpl(searchUrl.toString(), {
+            method: "GET",
+            headers: {
+                accept: "application/json",
+                "x-subscription-token": apiKey,
+            },
+            signal: AbortSignal.timeout(10000),
+        });
+        if (!resp.ok) {
+            throw new AdminSettingsFeatureError(502, "WEB_SEARCH_TEST_FAILED", `Brave Search API returned HTTP ${resp.status}`);
+        }
+        const data = await resp.json() as { web?: { results?: Array<Record<string, unknown>> } };
+        const rawResults = Array.isArray(data.web?.results) ? data.web!.results : [];
+        const results = rawResults.map((r) => ({
+            url: String(r.url ?? ""),
+            title: String(r.title ?? ""),
+            snippet: String(r.description ?? r.snippet ?? ""),
+            ...(typeof r.page_age === "string" ? { page_age: r.page_age } : {}),
+        }));
+        return { provider: providerType, query: trimmed, results };
+    }
+
+    async resetWebSearchUsage(providerType: string): Promise<{ message: string; provider_type: string }> {
+        const raw = (await this.#repo.getMany(["web_search_emulation_config"]))["web_search_emulation_config"];
+        const obj = parseJsonSetting(raw);
+        const providers = Array.isArray(obj.providers) ? (obj.providers as Record<string, unknown>[]) : [];
+        const target = providerType.trim().toLowerCase();
+        const updated = providers.map((p) => {
+            const pType = String(p.type ?? "").toLowerCase();
+            if (!target || target === "all" || pType === target) {
+                return { ...p, quota_used: 0 };
+            }
+            return p;
+        });
+        await this.#repo.upsertMany(
+            { web_search_emulation_config: JSON.stringify({ enabled: obj.enabled === true, providers: updated }) },
+            new Date().toISOString()
+        );
+        return { message: "Web search usage reset", provider_type: providerType || "all" };
     }
 }

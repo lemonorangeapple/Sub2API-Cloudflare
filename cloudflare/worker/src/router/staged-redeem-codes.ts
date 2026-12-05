@@ -5,6 +5,7 @@ import { D1RedeemCodeService, RedeemCodeError } from "../services/redeem-codes.t
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -122,13 +123,13 @@ export async function routeStagedRedeemCodes(
             const sortBy = parseQueryString(url, "sort_by") ?? "id";
             const sortOrder = parseQueryString(url, "sort_order") ?? "desc";
             const result = await service.list({ page, pageSize, type, status, search, sortBy, sortOrder });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess(toSnakeCase({ items: result.items, total: result.total, page, page_size: pageSize }));
         }
 
         // GET /api/v1/admin/redeem-codes/stats
         if (path === REDEEM_CODES_STATS && request.method === "GET") {
             const stats = await service.getStats();
-            return legacySuccess(stats);
+            return legacySuccess(toSnakeCase(stats));
         }
 
         // GET /api/v1/admin/redeem-codes/export
@@ -163,7 +164,7 @@ export async function routeStagedRedeemCodes(
                 expiresAt: body.expires_at ?? null,
                 expiresInDays: body.expires_in_days ?? null,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         // POST /api/v1/admin/redeem-codes/create-and-redeem
@@ -183,7 +184,7 @@ export async function routeStagedRedeemCodes(
                 expiresAt: body.expires_at ?? null,
                 expiresInDays: body.expires_in_days ?? null,
             });
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // POST /api/v1/admin/redeem-codes/batch-delete
@@ -210,7 +211,7 @@ export async function routeStagedRedeemCodes(
         if (idMatch !== null && request.method === "GET") {
             const id = Number(idMatch[1]);
             const code = await service.getById(id);
-            return legacySuccess(code);
+            return legacySuccess(toSnakeCase(code));
         }
 
         // DELETE /api/v1/admin/redeem-codes/:id
@@ -224,7 +225,7 @@ export async function routeStagedRedeemCodes(
         if (idExpireMatch !== null && request.method === "POST") {
             const id = Number(idExpireMatch[1]);
             const code = await service.expire(id);
-            return legacySuccess(code);
+            return legacySuccess(toSnakeCase(code));
         }
 
         return null;

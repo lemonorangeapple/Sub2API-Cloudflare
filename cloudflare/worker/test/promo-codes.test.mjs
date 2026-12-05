@@ -57,9 +57,9 @@ test("admin promo codes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.equal(j.data.bonusAmount, 50.0);
-        assert.equal(j.data.maxUses, 100);
-        assert.equal(j.data.usedCount, 0);
+        assert.equal(j.data.bonus_amount, 50.0);
+        assert.equal(j.data.max_uses, 100);
+        assert.equal(j.data.used_count, 0);
         assert.equal(j.data.status, "active");
         assert.equal(j.data.notes, "Welcome bonus");
         assert.ok(j.data.code.length > 0);
@@ -74,7 +74,7 @@ test("admin promo codes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.code, "WELCOME100");
-        assert.equal(j.data.bonusAmount, 100);
+        assert.equal(j.data.bonus_amount, 100);
     });
 
     await t.test("POST /admin/promo-codes rejects duplicate code", async () => {
@@ -110,7 +110,7 @@ test("admin promo codes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.code, "GETONE");
-        assert.equal(j.data.bonusAmount, 75);
+        assert.equal(j.data.bonus_amount, 75);
     });
 
     await t.test("GET /admin/promo-codes/:id returns 404 for nonexistent", async () => {
@@ -132,7 +132,7 @@ test("admin promo codes", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.bonusAmount, 200);
+        assert.equal(j.data.bonus_amount, 200);
         assert.equal(j.data.notes, "Updated");
         assert.equal(j.data.status, "disabled");
     });

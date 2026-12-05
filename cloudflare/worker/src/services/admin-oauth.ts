@@ -95,6 +95,14 @@ const ANTIGRAVITY_CONFIG: OAuthProviderConfig = {
     redirectUri: "http://localhost:8085/callback",
     scope: "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs",
 };
+const CLAUDE_CONFIG: OAuthProviderConfig & { setupTokenScope: string } = {
+    authorizeUrl: "https://claude.ai/oauth/authorize",
+    tokenUrl: "https://console.anthropic.com/v1/oauth/token",
+    clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+    redirectUri: "https://console.anthropic.com/oauth/code/callback",
+    scope: "org:create_api_key user:profile user:inference",
+    setupTokenScope: "user:inference",
+};
 
 export type OAuthProvider = "openai" | "gemini" | "antigravity" | "grok";
 
@@ -248,6 +256,9 @@ export class D1AdminOAuthService {
     }
 
     async grokRefreshToken(refreshToken: string, proxyId?: number, clientId?: string): Promise<Record<string, unknown>> {
+        if (!refreshToken || !refreshToken.trim()) {
+            throw new AdminOAuthError(400, "MISSING_REFRESH_TOKEN", "refresh_token is required");
+        }
         const effectiveClientId = clientId || GROK_CONFIG.clientId;
         const tokenData = await this.#exchangeToken(GROK_CONFIG, {
             grant_type: "refresh_token",
@@ -490,6 +501,9 @@ export class D1AdminOAuthService {
     }
 
     async openaiRefreshToken(refreshToken: string, proxyId?: number, clientId?: string): Promise<Record<string, unknown>> {
+        if (!refreshToken || !refreshToken.trim()) {
+            throw new AdminOAuthError(400, "MISSING_REFRESH_TOKEN", "refresh_token is required");
+        }
         const effectiveClientId = clientId || OPENAI_CONFIG.clientId;
         const tokenData = await this.#exchangeToken(OPENAI_CONFIG, {
             grant_type: "refresh_token",
@@ -761,19 +775,28 @@ export class D1AdminOAuthService {
         return { auth_url: `${ANTIGRAVITY_CONFIG.authorizeUrl}?${params.toString()}`, session_id: sessionId, state };
     }
 
-    async antigravityExchangeCode(sessionId: string, state: string, code: string, proxyId?: number): Promise<Record<string, unknown>> {
+    async antigravityExchangeCode(
+        sessionId: string,
+        state: string,
+        code: string,
+        proxyId?: number,
+        clientSecret?: string
+    ): Promise<Record<string, unknown>> {
         const session = await this.#getSession("antigravity", sessionId);
         if (!session) throw new AdminOAuthError(400, "SESSION_EXPIRED", "OAuth session expired or not found");
         if (session.state !== state) throw new AdminOAuthError(400, "STATE_MISMATCH", "State parameter does not match");
         await this.#deleteSession("antigravity", sessionId);
 
-        const tokenData = await this.#exchangeToken(ANTIGRAVITY_CONFIG, {
+        const payload: Record<string, string> = {
             grant_type: "authorization_code",
             code,
             redirect_uri: session.redirectUri,
             client_id: session.clientId,
             code_verifier: session.codeVerifier,
-        });
+        };
+        if (clientSecret && clientSecret.trim()) payload.client_secret = clientSecret.trim();
+
+        const tokenData = await this.#exchangeToken(ANTIGRAVITY_CONFIG, payload);
 
         const expiresIn = Number(tokenData.expires_in) || 0;
         return {
@@ -785,12 +808,22 @@ export class D1AdminOAuthService {
         };
     }
 
-    async antigravityRefreshToken(refreshToken: string, proxyId?: number): Promise<Record<string, unknown>> {
-        const tokenData = await this.#exchangeToken(ANTIGRAVITY_CONFIG, {
+    async antigravityRefreshToken(
+        refreshToken: string,
+        proxyId?: number,
+        clientSecret?: string
+    ): Promise<Record<string, unknown>> {
+        if (!refreshToken || !refreshToken.trim()) {
+            throw new AdminOAuthError(400, "MISSING_REFRESH_TOKEN", "refresh_token is required");
+        }
+        const payload: Record<string, string> = {
             grant_type: "refresh_token",
             refresh_token: refreshToken,
             client_id: ANTIGRAVITY_CONFIG.clientId,
-        });
+        };
+        if (clientSecret && clientSecret.trim()) payload.client_secret = clientSecret.trim();
+
+        const tokenData = await this.#exchangeToken(ANTIGRAVITY_CONFIG, payload);
         const expiresIn = Number(tokenData.expires_in) || 0;
         return {
             access_token: tokenData.access_token || "",
@@ -798,6 +831,203 @@ export class D1AdminOAuthService {
             expires_in: expiresIn,
             expires_at: expiresIn > 0 ? unixNow() + expiresIn : 0,
             token_type: tokenData.token_type || "Bearer",
+        };
+    }
+
+    // === Claude (Anthropic OAuth / Setup Token) ===
+
+    async claudeGenerateAuthURL(isSetupToken: boolean, proxyId?: number): Promise<{ auth_url: string; session_id: string; state: string }> {
+        const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+        const { codeVerifier, codeChallenge } = await this.#generatePKCE();
+        const sessionId = randomHex(16);
+        const scope = isSetupToken ? CLAUDE_CONFIG.setupTokenScope : CLAUDE_CONFIG.scope;
+
+        const params = new URLSearchParams({
+            code: "true",
+            client_id: CLAUDE_CONFIG.clientId,
+            response_type: "code",
+            redirect_uri: CLAUDE_CONFIG.redirectUri,
+            scope,
+            code_challenge: codeChallenge,
+            code_challenge_method: "S256",
+            state,
+        });
+
+        await this.#saveSession("claude", sessionId, {
+            state,
+            codeVerifier,
+            codeChallenge,
+            proxyUrl: proxyId ? `proxy:${proxyId}` : "",
+            redirectUri: CLAUDE_CONFIG.redirectUri,
+            clientId: CLAUDE_CONFIG.clientId,
+            scope,
+            oauthType: isSetupToken ? "setup-token" : "oauth",
+            createdAt: nowISO(),
+        });
+
+        return {
+            auth_url: `${CLAUDE_CONFIG.authorizeUrl}?${params.toString()}`,
+            session_id: sessionId,
+            state,
+        };
+    }
+
+    async claudeExchangeCode(
+        sessionId: string,
+        rawCode: string,
+        isSetupToken: boolean,
+        fetchImpl: typeof fetch = globalThis.fetch
+    ): Promise<Record<string, unknown>> {
+        if (!sessionId || !sessionId.trim()) {
+            throw new AdminOAuthError(400, "MISSING_SESSION_ID", "session_id is required");
+        }
+        if (!rawCode || !rawCode.trim()) {
+            throw new AdminOAuthError(400, "MISSING_CODE", "Authorization code is required");
+        }
+        const session = await this.#getSession("claude", sessionId.trim());
+        if (!session) throw new AdminOAuthError(400, "SESSION_EXPIRED", "OAuth session expired or not found");
+
+        const parts = rawCode.trim().split("#");
+        const code = parts[0]?.trim() ?? "";
+        const embeddedState = parts[1]?.trim() || session.state;
+        if (!code) throw new AdminOAuthError(400, "MISSING_CODE", "Authorization code is required");
+        if (parts.length > 1 && embeddedState !== session.state) {
+            throw new AdminOAuthError(400, "STATE_MISMATCH", "State parameter does not match");
+        }
+
+        await this.#deleteSession("claude", sessionId.trim());
+
+        const resp = await fetchImpl(CLAUDE_CONFIG.tokenUrl, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                accept: "application/json",
+            },
+            body: JSON.stringify({
+                grant_type: "authorization_code",
+                code,
+                redirect_uri: session.redirectUri,
+                client_id: session.clientId,
+                code_verifier: session.codeVerifier,
+                state: embeddedState,
+            }),
+            signal: AbortSignal.timeout(30000),
+        });
+        const text = await resp.text();
+        if (!resp.ok) {
+            let detail = text;
+            try {
+                const parsed = JSON.parse(text) as Record<string, unknown>;
+                detail = String(parsed.error_description ?? parsed.error ?? text);
+            } catch { /* keep text */ }
+            throw new AdminOAuthError(502, "TOKEN_EXCHANGE_FAILED", `Claude token exchange failed: ${detail}`);
+        }
+        const data = JSON.parse(text) as Record<string, unknown>;
+        return this.#enrichClaudeToken(data, session.scope);
+    }
+
+    async claudeCookieAuth(
+        sessionKey: string,
+        isSetupToken: boolean,
+        fetchImpl: typeof fetch = globalThis.fetch
+    ): Promise<Record<string, unknown>> {
+        const cleanKey = sessionKey.trim();
+        if (!cleanKey || cleanKey.length < 10) {
+            throw new AdminOAuthError(400, "INVALID_SESSION_KEY", "Valid Claude sessionKey cookie is required");
+        }
+        const { codeVerifier, codeChallenge } = await this.#generatePKCE();
+        const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+        const scope = isSetupToken ? CLAUDE_CONFIG.setupTokenScope : CLAUDE_CONFIG.scope;
+
+        const orgResp = await fetchImpl("https://claude.ai/api/organizations", {
+            method: "GET",
+            headers: {
+                cookie: `sessionKey=${cleanKey}`,
+                accept: "application/json",
+                "user-agent": "Mozilla/5.0",
+            },
+            signal: AbortSignal.timeout(15000),
+        });
+        if (!orgResp.ok) {
+            throw new AdminOAuthError(502, "COOKIE_AUTH_FAILED", `Claude session validation failed with HTTP ${orgResp.status}`);
+        }
+        const orgs = await orgResp.json().catch(() => []) as Array<{ uuid?: string }>;
+        const orgUuid = Array.isArray(orgs) && orgs[0]?.uuid ? String(orgs[0].uuid) : "";
+        if (!orgUuid) {
+            throw new AdminOAuthError(400, "COOKIE_AUTH_FAILED", "No active Claude organization found for sessionKey");
+        }
+
+        const authResp = await fetchImpl(`https://claude.ai/v1/oauth/${CLAUDE_CONFIG.clientId}/authorize`, {
+            method: "POST",
+            headers: {
+                cookie: `sessionKey=${cleanKey}`,
+                "content-type": "application/json",
+                accept: "application/json",
+                "user-agent": "Mozilla/5.0",
+            },
+            body: JSON.stringify({
+                organization_uuid: orgUuid,
+                scope,
+                response_type: "code",
+                redirect_uri: CLAUDE_CONFIG.redirectUri,
+                code_challenge: codeChallenge,
+                code_challenge_method: "S256",
+                state,
+            }),
+            signal: AbortSignal.timeout(15000),
+        });
+        const authData = await authResp.json().catch(() => ({})) as Record<string, unknown>;
+        const redirectTo = typeof authData.redirect_uri === "string" ? authData.redirect_uri : "";
+        let code = typeof authData.code === "string" ? authData.code : "";
+        if (!code && redirectTo) {
+            try {
+                code = new URL(redirectTo).searchParams.get("code") ?? "";
+            } catch { /* ignore */ }
+        }
+        if (!authResp.ok || !code) {
+            throw new AdminOAuthError(502, "COOKIE_AUTH_FAILED", `Claude cookie authorization failed (${authResp.status})`);
+        }
+
+        const tokenResp = await fetchImpl(CLAUDE_CONFIG.tokenUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json" },
+            body: JSON.stringify({
+                grant_type: "authorization_code",
+                code,
+                redirect_uri: CLAUDE_CONFIG.redirectUri,
+                client_id: CLAUDE_CONFIG.clientId,
+                code_verifier: codeVerifier,
+                state,
+            }),
+            signal: AbortSignal.timeout(30000),
+        });
+        if (!tokenResp.ok) {
+            throw new AdminOAuthError(502, "TOKEN_EXCHANGE_FAILED", `Claude token exchange failed (${tokenResp.status})`);
+        }
+        const tokenData = await tokenResp.json() as Record<string, unknown>;
+        const enriched = this.#enrichClaudeToken(tokenData, scope);
+        if (!enriched.org_uuid) enriched.org_uuid = orgUuid;
+        return enriched;
+    }
+
+    #enrichClaudeToken(data: Record<string, unknown>, defaultScope: string): Record<string, unknown> {
+        const expiresIn = Number(data.expires_in) || 0;
+        const org = data.organization && typeof data.organization === "object"
+            ? data.organization as Record<string, unknown>
+            : undefined;
+        const acct = data.account && typeof data.account === "object"
+            ? data.account as Record<string, unknown>
+            : undefined;
+        return {
+            access_token: data.access_token || "",
+            refresh_token: data.refresh_token || "",
+            expires_in: expiresIn,
+            expires_at: expiresIn > 0 ? unixNow() + expiresIn : 0,
+            token_type: data.token_type || "Bearer",
+            scope: data.scope || defaultScope,
+            org_uuid: typeof org?.uuid === "string" ? org.uuid : (typeof data.org_uuid === "string" ? data.org_uuid : ""),
+            account_uuid: typeof acct?.uuid === "string" ? acct.uuid : (typeof data.account_uuid === "string" ? data.account_uuid : ""),
+            email_address: typeof acct?.email_address === "string" ? acct.email_address : (typeof data.email_address === "string" ? data.email_address : ""),
         };
     }
 
@@ -902,10 +1132,11 @@ export class D1AdminOAuthService {
                 switch (action) {
                     case "generate-auth-url": return this.antigravityGenerateAuthURL(p("proxy_id") as number | undefined);
                     case "exchange-code": return this.antigravityExchangeCode(
-                        p("session_id") as string, p("state") as string, p("code") as string, p("proxy_id") as number | undefined
+                        p("session_id") as string, p("state") as string, p("code") as string,
+                        p("proxy_id") as number | undefined, p("client_secret") as string | undefined
                     );
                     case "refresh-token": return this.antigravityRefreshToken(
-                        p("refresh_token") as string, p("proxy_id") as number | undefined
+                        p("refresh_token") as string, p("proxy_id") as number | undefined, p("client_secret") as string | undefined
                     );
                     default: throw new AdminOAuthError(404, "NOT_FOUND", "Unknown action");
                 }

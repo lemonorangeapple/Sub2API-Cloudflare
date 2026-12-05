@@ -9,13 +9,31 @@ const coreMigration = await readFile(
     new URL("../../d1/migrations/0001_ent_core.sql", import.meta.url),
     "utf8"
 );
-const legacySettingsDTO = await readFile(
-    new URL("../../../legacy/backend/internal/handler/dto/settings.go", import.meta.url),
+const frontendTypesSource = await readFile(
+    new URL("../../../frontend/src/types/index.ts", import.meta.url),
     "utf8"
 );
-const legacyPublicSettingsBlock = legacySettingsDTO.match(/type PublicSettings struct \{([\s\S]*?)\n\}/u)?.[1];
-assert.ok(legacyPublicSettingsBlock, "legacy PublicSettings DTO was not found");
-const legacyPublicSettingsFields = [...legacyPublicSettingsBlock.matchAll(/json:"([a-z0-9_]+)"/gu)]
+const frontendPublicSettingsBlock = frontendTypesSource.match(/export interface PublicSettings \{([\s\S]*?)\n\}/u)?.[1];
+assert.ok(frontendPublicSettingsBlock, "frontend PublicSettings interface was not found");
+const frontendPublicSettingsFields = [
+    ...frontendPublicSettingsBlock
+        .replace(/\/\/.*$/gmu, "")
+        .matchAll(/^\s*([a-z0-9_]+)\??:/gmu),
+]
+    .map((match) => match[1])
+    .sort();
+
+const workerPublicSettingsSource = await readFile(
+    new URL("../src/services/public-settings.ts", import.meta.url),
+    "utf8"
+);
+const workerPublicSettingsBlock = workerPublicSettingsSource.match(/export interface PublicSettingsPayload \{([\s\S]*?)\n\}/u)?.[1];
+assert.ok(workerPublicSettingsBlock, "worker PublicSettingsPayload interface was not found");
+const workerPublicSettingsFields = [
+    ...workerPublicSettingsBlock
+        .replace(/\/\/.*$/gmu, "")
+        .matchAll(/^\s*([a-z0-9_]+)\??:/gmu),
+]
     .map((match) => match[1])
     .sort();
 
@@ -151,7 +169,10 @@ test("public settings preserve legacy defaults for an empty settings table", asy
     const response = await routeRequest(new Request("https://edge.example/api/v1/settings/public"), { DB: db });
     const { data } = await response.json();
 
-    assert.deepEqual(Object.keys(data).sort(), legacyPublicSettingsFields);
+    assert.deepEqual(Object.keys(data).sort(), workerPublicSettingsFields);
+    for (const field of frontendPublicSettingsFields) {
+        assert.ok(field in data, `Missing frontend PublicSettings field: ${field}`);
+    }
     assert.equal(data.registration_enabled, false);
     assert.equal(data.promo_code_enabled, true);
     assert.equal(data.password_reset_enabled, false);

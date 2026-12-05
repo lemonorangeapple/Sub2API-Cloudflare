@@ -6,18 +6,29 @@ import { D1OpsService, OpsError } from "../services/ops.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { DEFAULT_PRESERVE_MAP_KEYS, toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
     legacySuccess,
     middlewareAuthError,
+    routerError,
 } from "./responses.ts";
+
+const OPS_PRESERVE_KEYS = new Set([
+    ...DEFAULT_PRESERVE_MAP_KEYS,
+    "feature_flags",
+    "experimental_features",
+    "by_type",
+    "by_phase",
+]);
 
 const OPS_PATHS = {
     concurrency: "/api/v1/admin/ops/concurrency",
     userConcurrency: "/api/v1/admin/ops/user-concurrency",
     accountAvailability: "/api/v1/admin/ops/account-availability",
     realtimeTraffic: "/api/v1/admin/ops/realtime-traffic",
+    wsQps: "/api/v1/admin/ops/ws/qps",
 
     alertRules: "/api/v1/admin/ops/alert-rules",
     alertRulesId: (id: string) => `/api/v1/admin/ops/alert-rules/${id}`,
@@ -81,7 +92,17 @@ export function isOpsPath(path: string): boolean {
 }
 
 async function authenticateAdmin(request: Request, env: StagedOpsEnv, clock: () => number): Promise<{ userId: number; role: string }> {
-    const authHeader = request.headers.get("authorization");
+    let authHeader = request.headers.get("authorization");
+    if (!authHeader) {
+        const protocols = request.headers.get("sec-websocket-protocol") ?? "";
+        for (const raw of protocols.split(",")) {
+            const p = raw.trim();
+            if (p.startsWith("jwt.") && p.length > 4) {
+                authHeader = `Bearer ${p.slice(4)}`;
+                break;
+            }
+        }
+    }
     if (!authHeader) throw new AccessAuthError("UNAUTHORIZED", "Missing authorization header");
     const secret = env.JWT_SECRET?.trim() ?? "";
     if (!secret) throw new AccessAuthError("UNAUTHORIZED", "JWT secret is not configured");
@@ -104,21 +125,8 @@ function snakeToCamel(obj: Record<string, unknown>): Record<string, unknown> {
     return result;
 }
 
-function toSnakeCase(obj: unknown): unknown {
-    if (obj === null || typeof obj !== "object") return obj;
-    if (Array.isArray(obj)) return obj.map((v) => toSnakeCase(v));
-    const result: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
-        const snakeKey = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
-        if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-            result[snakeKey] = toSnakeCase(value);
-        } else if (Array.isArray(value)) {
-            result[snakeKey] = value.map((v) => toSnakeCase(v));
-        } else {
-            result[snakeKey] = value;
-        }
-    }
-    return result;
+function opsSnake(value: unknown): unknown {
+    return toSnakeCase(value, OPS_PRESERVE_KEYS);
 }
 
 function parseOptionalInt(url: URL, key: string): number | undefined {
@@ -146,23 +154,41 @@ export async function routeStagedOps(
         const repo = new D1OpsRepositoryImpl(env.DB);
         const svc = new D1OpsService(repo);
 
+        // WebSocket QPS stream
+        if (pathname === OPS_PATHS.wsQps && method === "GET") {
+            const upgrade = request.headers.get("upgrade")?.toLowerCase();
+            const WsPairCtor = (globalThis as { WebSocketPair?: new () => [WebSocket, WebSocket & { accept(): void }] }).WebSocketPair;
+            if (upgrade === "websocket" && typeof WsPairCtor === "function") {
+                const [client, server] = new WsPairCtor();
+                server.accept();
+                const summary = opsSnake(await svc.getRealtimeTrafficSummary()) as Record<string, unknown>;
+                try {
+                    server.send(JSON.stringify({ type: "qps", ...summary }));
+                } catch {
+                    // ignore closed client
+                }
+                return new Response(null, { status: 101, webSocket: client } as ResponseInit & { webSocket: WebSocket });
+            }
+            return routerError(426, "upgrade_required", "WebSocket upgrade required", { upgrade: "websocket" });
+        }
+
         // Realtime ops signals
         if (pathname === OPS_PATHS.concurrency && method === "GET") {
-            return legacySuccess(toSnakeCase(await svc.getConcurrencyStats()));
+            return legacySuccess(opsSnake(await svc.getConcurrencyStats()));
         }
         if (pathname === OPS_PATHS.userConcurrency && method === "GET") {
-            return legacySuccess(toSnakeCase(await svc.getUserConcurrencyStats()));
+            return legacySuccess(opsSnake(await svc.getUserConcurrencyStats()));
         }
         if (pathname === OPS_PATHS.accountAvailability && method === "GET") {
-            return legacySuccess(toSnakeCase(await svc.getAccountAvailability()));
+            return legacySuccess(opsSnake(await svc.getAccountAvailability()));
         }
         if (pathname === OPS_PATHS.realtimeTraffic && method === "GET") {
-            return legacySuccess(toSnakeCase(await svc.getRealtimeTrafficSummary()));
+            return legacySuccess(opsSnake(await svc.getRealtimeTrafficSummary()));
         }
 
         // Alert rules
         if (pathname === OPS_PATHS.alertRules && method === "GET") {
-            return legacySuccess(await svc.listAlertRules());
+            return legacySuccess(opsSnake(await svc.listAlertRules()));
         }
         if (pathname === OPS_PATHS.alertRules && method === "POST") {
             const body = await request.json() as Record<string, unknown>;
@@ -171,7 +197,7 @@ export async function routeStagedOps(
         const alertRuleIdMatch = /^\/api\/v1\/admin\/ops\/alert-rules\/(\d+)$/.exec(pathname);
         if (alertRuleIdMatch && method === "PUT") {
             const body = await request.json() as Record<string, unknown>;
-            await svc.updateAlertRule(Number(alertRuleIdMatch[1]), body);
+            await svc.updateAlertRule(Number(alertRuleIdMatch[1]), snakeToCamel(body));
             return legacySuccess({});
         }
         if (alertRuleIdMatch && method === "DELETE") {
@@ -185,16 +211,17 @@ export async function routeStagedOps(
             const ruleId = parseOptionalInt(url, "rule_id");
             const limit = parseOptionalInt(url, "limit");
             const offset = parseOptionalInt(url, "offset");
-            return legacySuccess(await svc.listAlertEvents({ status, ruleId, limit, offset }));
+            return legacySuccess(opsSnake(await svc.listAlertEvents({ status, ruleId, limit, offset })));
+        }
+        const alertEventStatusMatch = /^\/api\/v1\/admin\/ops\/alert-events\/(\d+)\/status$/.exec(pathname);
+        if (alertEventStatusMatch && method === "PUT") {
+            const body = await request.json() as Record<string, unknown>;
+            await svc.updateAlertEventStatus(Number(alertEventStatusMatch[1]), String(body.status));
+            return legacySuccess({});
         }
         const alertEventIdMatch = /^\/api\/v1\/admin\/ops\/alert-events\/(\d+)$/.exec(pathname);
         if (alertEventIdMatch && method === "GET") {
-            return legacySuccess(await svc.getAlertEvent(Number(alertEventIdMatch[1])));
-        }
-        if (alertEventIdMatch && pathname.endsWith("/status") && method === "PUT") {
-            const body = await request.json() as Record<string, unknown>;
-            await svc.updateAlertEventStatus(Number(alertEventIdMatch[1]), String(body.status));
-            return legacySuccess({});
+            return legacySuccess(opsSnake(await svc.getAlertEvent(Number(alertEventIdMatch[1]))));
         }
 
         // Alert silences
@@ -205,7 +232,7 @@ export async function routeStagedOps(
 
         // Email notification config
         if (pathname === OPS_PATHS.emailNotificationConfig && method === "GET") {
-            return legacySuccess(await svc.getEmailNotificationConfig());
+            return legacySuccess(opsSnake(await svc.getEmailNotificationConfig()));
         }
         if (pathname === OPS_PATHS.emailNotificationConfig && method === "PUT") {
             const body = await request.json() as Record<string, unknown>;
@@ -215,7 +242,7 @@ export async function routeStagedOps(
 
         // Runtime settings
         if (pathname === OPS_PATHS.alertRuntimeSettings && method === "GET") {
-            return legacySuccess(await svc.getAlertRuntimeSettings());
+            return legacySuccess(opsSnake(await svc.getAlertRuntimeSettings()));
         }
         if (pathname === OPS_PATHS.alertRuntimeSettings && method === "PUT") {
             const body = await request.json() as Record<string, unknown>;
@@ -223,7 +250,7 @@ export async function routeStagedOps(
             return legacySuccess({});
         }
         if (pathname === OPS_PATHS.runtimeLogConfig && method === "GET") {
-            return legacySuccess(await svc.getRuntimeLogConfig());
+            return legacySuccess(opsSnake(await svc.getRuntimeLogConfig()));
         }
         if (pathname === OPS_PATHS.runtimeLogConfig && method === "PUT") {
             const body = await request.json() as Record<string, unknown>;
@@ -237,7 +264,7 @@ export async function routeStagedOps(
 
         // Advanced settings
         if (pathname === OPS_PATHS.advancedSettings && method === "GET") {
-            return legacySuccess(await svc.getAdvancedSettings());
+            return legacySuccess(opsSnake(await svc.getAdvancedSettings()));
         }
         if (pathname === OPS_PATHS.advancedSettings && method === "PUT") {
             const body = await request.json() as Record<string, unknown>;
@@ -247,7 +274,7 @@ export async function routeStagedOps(
 
         // Metric thresholds
         if (pathname === OPS_PATHS.metricThresholds && method === "GET") {
-            return legacySuccess(await svc.getMetricThresholds());
+            return legacySuccess(opsSnake(await svc.getMetricThresholds()));
         }
         if (pathname === OPS_PATHS.metricThresholds && method === "PUT") {
             const body = await request.json() as Record<string, unknown>;
@@ -263,16 +290,17 @@ export async function routeStagedOps(
             const resolved = url.searchParams.get("resolved") === "true" ? true : url.searchParams.get("resolved") === "false" ? false : undefined;
             const limit = parseOptionalInt(url, "limit");
             const offset = parseOptionalInt(url, "offset");
-            return legacySuccess(await svc.listErrorLogs({ statusCode, platform, userId, resolved, limit, offset }));
+            return legacySuccess(opsSnake(await svc.listErrorLogs({ statusCode, platform, userId, resolved, limit, offset })));
+        }
+        const errorResolveMatch = /^\/api\/v1\/admin\/ops\/errors\/(\d+)\/resolve$/.exec(pathname);
+        if (errorResolveMatch && method === "PUT") {
+            const body = await request.json() as Record<string, unknown>;
+            await svc.updateErrorResolution(Number(errorResolveMatch[1]), Boolean(body.resolved), auth.userId);
+            return legacySuccess({});
         }
         const errorIdMatch = /^\/api\/v1\/admin\/ops\/errors\/(\d+)$/.exec(pathname);
         if (errorIdMatch && method === "GET") {
-            return legacySuccess(await svc.getErrorLog(Number(errorIdMatch[1])));
-        }
-        if (errorIdMatch && pathname.endsWith("/resolve") && method === "PUT") {
-            const body = await request.json() as Record<string, unknown>;
-            await svc.updateErrorResolution(Number(errorIdMatch[1]), Boolean(body.resolved), auth.userId);
-            return legacySuccess({});
+            return legacySuccess(opsSnake(await svc.getErrorLog(Number(errorIdMatch[1]))));
         }
 
         // Request errors
@@ -281,18 +309,20 @@ export async function routeStagedOps(
             const platform = url.searchParams.get("platform") ?? undefined;
             const limit = parseOptionalInt(url, "limit");
             const offset = parseOptionalInt(url, "offset");
-            return legacySuccess(await svc.listRequestErrors({ statusCode, platform, limit, offset }));
+            return legacySuccess(opsSnake(await svc.listRequestErrors({ statusCode, platform, limit, offset })));
+        }
+        const requestErrorUpstreamMatch = /^\/api\/v1\/admin\/ops\/request-errors\/(\d+)\/upstream-errors$/.exec(pathname);
+        if (requestErrorUpstreamMatch && method === "GET") {
+            return legacySuccess(opsSnake(await svc.listRequestErrorUpstreamErrors(Number(requestErrorUpstreamMatch[1]))));
+        }
+        const requestErrorResolveMatch = /^\/api\/v1\/admin\/ops\/request-errors\/(\d+)\/resolve$/.exec(pathname);
+        if (requestErrorResolveMatch && method === "PUT") {
+            await svc.resolveRequestError(Number(requestErrorResolveMatch[1]));
+            return legacySuccess({});
         }
         const requestErrorIdMatch = /^\/api\/v1\/admin\/ops\/request-errors\/(\d+)$/.exec(pathname);
         if (requestErrorIdMatch && method === "GET") {
-            return legacySuccess(await svc.getRequestError(Number(requestErrorIdMatch[1])));
-        }
-        if (requestErrorIdMatch && pathname.endsWith("/upstream-errors") && method === "GET") {
-            return legacySuccess(await svc.listRequestErrorUpstreamErrors(Number(requestErrorIdMatch[1])));
-        }
-        if (requestErrorIdMatch && pathname.endsWith("/resolve") && method === "PUT") {
-            await svc.resolveRequestError(Number(requestErrorIdMatch[1]));
-            return legacySuccess({});
+            return legacySuccess(opsSnake(await svc.getRequestError(Number(requestErrorIdMatch[1]))));
         }
 
         // Upstream errors
@@ -300,15 +330,16 @@ export async function routeStagedOps(
             const platform = url.searchParams.get("platform") ?? undefined;
             const limit = parseOptionalInt(url, "limit");
             const offset = parseOptionalInt(url, "offset");
-            return legacySuccess(await svc.listUpstreamErrors({ platform, limit, offset }));
+            return legacySuccess(opsSnake(await svc.listUpstreamErrors({ platform, limit, offset })));
+        }
+        const upstreamErrorResolveMatch = /^\/api\/v1\/admin\/ops\/upstream-errors\/(\d+)\/resolve$/.exec(pathname);
+        if (upstreamErrorResolveMatch && method === "PUT") {
+            await svc.resolveUpstreamError(Number(upstreamErrorResolveMatch[1]));
+            return legacySuccess({});
         }
         const upstreamErrorIdMatch = /^\/api\/v1\/admin\/ops\/upstream-errors\/(\d+)$/.exec(pathname);
         if (upstreamErrorIdMatch && method === "GET") {
-            return legacySuccess(await svc.getUpstreamError(Number(upstreamErrorIdMatch[1])));
-        }
-        if (upstreamErrorIdMatch && pathname.endsWith("/resolve") && method === "PUT") {
-            await svc.resolveUpstreamError(Number(upstreamErrorIdMatch[1]));
-            return legacySuccess({});
+            return legacySuccess(opsSnake(await svc.getUpstreamError(Number(upstreamErrorIdMatch[1]))));
         }
 
         // Request details
@@ -318,7 +349,7 @@ export async function routeStagedOps(
             const userId = parseOptionalInt(url, "user_id");
             const limit = parseOptionalInt(url, "limit");
             const offset = parseOptionalInt(url, "offset");
-            return legacySuccess(await svc.listRequestDetails({ statusCode, platform, userId, limit, offset }));
+            return legacySuccess(opsSnake(await svc.listRequestDetails({ statusCode, platform, userId, limit, offset })));
         }
 
         // System logs
@@ -327,37 +358,37 @@ export async function routeStagedOps(
             const component = url.searchParams.get("component") ?? undefined;
             const limit = parseOptionalInt(url, "limit");
             const offset = parseOptionalInt(url, "offset");
-            return legacySuccess(await svc.listSystemLogs({ level, component, limit, offset }));
+            return legacySuccess(opsSnake(await svc.listSystemLogs({ level, component, limit, offset })));
         }
         if (pathname === OPS_PATHS.systemLogsCleanup && method === "POST") {
             const body = await request.json() as Record<string, unknown>;
             return legacySuccess({ deleted: await svc.cleanupSystemLogs(String(body.before_date)) });
         }
         if (pathname === OPS_PATHS.systemLogsHealth && method === "GET") {
-            return legacySuccess(toSnakeCase(await svc.getSystemLogIngestionHealth()));
+            return legacySuccess(opsSnake(await svc.getSystemLogIngestionHealth()));
         }
 
         // Dashboard vNext
         if (pathname === OPS_PATHS.dashboardSnapshotV2 && method === "GET") {
-            return legacySuccess(await svc.getDashboardSnapshotV2());
+            return legacySuccess(opsSnake(await svc.getDashboardSnapshotV2()));
         }
         if (pathname === OPS_PATHS.dashboardOverview && method === "GET") {
-            return legacySuccess(await svc.getDashboardOverview());
+            return legacySuccess(opsSnake(await svc.getDashboardOverview()));
         }
         if (pathname === OPS_PATHS.dashboardThroughputTrend && method === "GET") {
-            return legacySuccess(await svc.getDashboardThroughputTrend());
+            return legacySuccess(opsSnake(await svc.getDashboardThroughputTrend()));
         }
         if (pathname === OPS_PATHS.dashboardLatencyHistogram && method === "GET") {
-            return legacySuccess(await svc.getDashboardLatencyHistogram());
+            return legacySuccess(opsSnake(await svc.getDashboardLatencyHistogram()));
         }
         if (pathname === OPS_PATHS.dashboardErrorTrend && method === "GET") {
-            return legacySuccess(await svc.getDashboardErrorTrend());
+            return legacySuccess(opsSnake(await svc.getDashboardErrorTrend()));
         }
         if (pathname === OPS_PATHS.dashboardErrorDistribution && method === "GET") {
-            return legacySuccess(await svc.getDashboardErrorDistribution());
+            return legacySuccess(opsSnake(await svc.getDashboardErrorDistribution()));
         }
         if (pathname === OPS_PATHS.dashboardOpenAITokenStats && method === "GET") {
-            return legacySuccess(await svc.getDashboardOpenAITokenStats());
+            return legacySuccess(opsSnake(await svc.getDashboardOpenAITokenStats()));
         }
 
         return null;

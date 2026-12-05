@@ -6,6 +6,7 @@ import { D1ChannelService, ChannelError } from "../services/channels.ts";
 import { ChannelPricingCatalogService } from "../services/channel-pricing-catalog.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { DEFAULT_PRESERVE_MAP_KEYS, toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -135,7 +136,7 @@ export async function routeStagedChannels(
                 return legacyError(400, "model parameter is required", "MISSING_PARAMETER");
             }
             const result = pricingCatalog.getModelPricing(model);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // GET /api/v1/admin/channels/pricing/sync-models?platform=anthropic
@@ -149,7 +150,7 @@ export async function routeStagedChannels(
                 return legacyError(400, `unsupported platform: ${platform}`, "UNSUPPORTED_PLATFORM");
             }
             const models = pricingCatalog.listModelNamesByPlatform(platform);
-            return legacySuccess({ models });
+            return legacySuccess(toSnakeCase({ models }));
         }
 
         // GET /api/v1/admin/channels — list
@@ -161,7 +162,7 @@ export async function routeStagedChannels(
             const sortBy = parseQueryString(url, "sort_by") ?? "created_at";
             const sortOrder = parseQueryString(url, "sort_order") ?? "desc";
             const result = await service.list({ page, pageSize, status, search, sortBy, sortOrder });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess(toSnakeCase({ items: result.items, total: result.total, page, page_size: pageSize }, new Set([...DEFAULT_PRESERVE_MAP_KEYS, "features_config"])));
         }
 
         // POST /api/v1/admin/channels — create
@@ -183,14 +184,14 @@ export async function routeStagedChannels(
                 applyPricingToAccountStats: body.apply_pricing_to_account_stats as boolean | undefined,
                 accountStatsPricingRules: body.account_stats_pricing_rules as any,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created, new Set([...DEFAULT_PRESERVE_MAP_KEYS, "features_config"])));
         }
 
         // GET /api/v1/admin/channels/:id
         if (idMatch !== null && request.method === "GET") {
             const id = Number(idMatch[1]);
             const channel = await service.getById(id);
-            return legacySuccess(channel);
+            return legacySuccess(toSnakeCase(channel, new Set([...DEFAULT_PRESERVE_MAP_KEYS, "features_config"])));
         }
 
         // PUT /api/v1/admin/channels/:id
@@ -214,7 +215,7 @@ export async function routeStagedChannels(
                 applyPricingToAccountStats: body.apply_pricing_to_account_stats as boolean | null | undefined,
                 accountStatsPricingRules: body.account_stats_pricing_rules as any,
             });
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated, new Set([...DEFAULT_PRESERVE_MAP_KEYS, "features_config"])));
         }
 
         // DELETE /api/v1/admin/channels/:id

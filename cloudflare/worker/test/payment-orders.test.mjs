@@ -94,8 +94,8 @@ test("admin payment orders", async (t) => {
         const j = await r.json();
         assert.equal(j.code, 0);
         assert.equal(j.data.order.id, oid);
-        assert.equal(j.data.order.outTradeNo, "ORD005");
-        assert.equal(Array.isArray(j.data.auditLogs), true);
+        assert.equal(j.data.order.out_trade_no, "ORD005");
+        assert.equal(Array.isArray(j.data.audit_logs), true);
     });
 
     await t.test("GET /admin/payment/orders/:id returns 404 for non-existent", async () => {
@@ -126,16 +126,20 @@ test("admin payment orders", async (t) => {
         assert.equal(r.status, 400);
     });
 
-    await t.test("POST /admin/payment/orders/:id/retry retries paid order", async () => {
+    await t.test("POST /admin/payment/orders/:id/retry retries paid order and credits user", async () => {
         const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin")();
         const uid = await insUser(d);
-        const oid = await insOrder(d, { user_id: uid, status: "PAID" });
+        const oid = await insOrder(d, { user_id: uid, status: "PAID", amount: 25 });
         const r = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/orders/${oid}/retry`, {
             method: "POST", headers: { authorization: `Bearer ${tk}` }
         }), env(d));
         const j = await r.json();
         assert.equal(j.code, 0);
         assert.equal(j.data.message, "fulfillment retried");
+        const orderRow = await d.prepare("SELECT status FROM payment_orders WHERE id = ?").bind(oid).first();
+        assert.equal(orderRow.status, "COMPLETED");
+        const userRow = await d.prepare("SELECT balance FROM users WHERE id = ?").bind(uid).first();
+        assert.equal(userRow.balance, 25);
     });
 
     await t.test("POST /admin/payment/orders/:id/retry fails for non-paid order", async () => {
@@ -146,6 +150,35 @@ test("admin payment orders", async (t) => {
             method: "POST", headers: { authorization: `Bearer ${tk}` }
         }), env(d));
         assert.equal(r.status, 400);
+    });
+
+    await t.test("POST /admin/payment/orders/:id/refund and /refund/query work", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin")();
+        const uid = await insUser(d);
+        await d.prepare("UPDATE users SET balance = 5 WHERE id = ?").bind(uid).run();
+        const oid = await insOrder(d, { user_id: uid, status: "COMPLETED", amount: 20 });
+
+        const reqWarn = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/orders/${oid}/refund`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ amount: 20, reason: "Customer ask", deduct_balance: true, force: false })
+        }), env(d));
+        assert.equal(reqWarn.status, 200);
+        assert.equal((await reqWarn.json()).data.require_force, true);
+
+        const reqForce = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/orders/${oid}/refund`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ amount: 20, reason: "Customer ask", deduct_balance: true, force: true })
+        }), env(d));
+        assert.equal(reqForce.status, 200);
+        const fj = await reqForce.json();
+        assert.equal(fj.data.success, true);
+        assert.equal(fj.data.balance_deducted, 5);
+
+        const reqQuery = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/orders/${oid}/refund/query`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        assert.equal(reqQuery.status, 200);
+        assert.equal((await reqQuery.json()).data.success, true);
     });
 
     await t.test("returns 401 without auth", async () => {

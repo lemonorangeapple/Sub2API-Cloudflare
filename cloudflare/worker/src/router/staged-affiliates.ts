@@ -7,6 +7,7 @@ import { AffiliateError, D1AffiliateService } from "../services/affiliates.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -106,14 +107,14 @@ export async function routeStagedAffiliates(
             const rate = typeof body.aff_rebate_rate_percent === "number" ? body.aff_rebate_rate_percent : null;
             const clear = body.clear === true;
             const result = await svc.batchSetRate(userIds, rate, clear);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // GET /admin/affiliates/users/lookup
         if (USERS_LOOKUP_RE.test(pathname) && method === "GET") {
             const q = url.searchParams.get("q") ?? "";
             const items = await svc.lookupUsers(q);
-            return legacySuccess(items);
+            return legacySuccess(items.map((item) => toSnakeCase(item)));
         }
 
         // GET /admin/affiliates/users
@@ -122,14 +123,14 @@ export async function routeStagedAffiliates(
             const pageSize = parseOptionalInt(url, "page_size") ?? parseOptionalInt(url, "limit");
             const search = parseOptionalString(url, "search");
             const result = await svc.listUsers({ page, pageSize, search });
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
+            return legacySuccess({ items: result.items.map((item) => toSnakeCase(item)), total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
         }
 
         // GET /admin/affiliates/users/:user_id/overview
         const overviewMatch = USER_OVERVIEW_RE.exec(pathname);
         if (overviewMatch !== null && method === "GET") {
             const overview = await svc.getUserOverview(Number(overviewMatch[1]));
-            return legacySuccess(overview);
+            return legacySuccess(toSnakeCase(overview));
         }
 
         // PUT /admin/affiliates/users/:user_id
@@ -141,13 +142,13 @@ export async function routeStagedAffiliates(
                 affRebateRatePercent: typeof body.aff_rebate_rate_percent === "number" ? body.aff_rebate_rate_percent : (body.clear_rebate_rate === true ? null : undefined),
                 clearRebateRate: body.clear_rebate_rate === true,
             });
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // DELETE /admin/affiliates/users/:user_id
         if (userIdMatch !== null && method === "DELETE") {
             const result = await svc.clearUserSettings(Number(userIdMatch[1]));
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // GET /admin/affiliates/invites
@@ -160,7 +161,7 @@ export async function routeStagedAffiliates(
             const startAt = parseDateParam(parseOptionalString(url, "start_at"));
             const endAt = parseDateParam(parseOptionalString(url, "end_at"));
             const result = await svc.listInviteRecords({ page, pageSize, search, sortBy, sortOrder, startAt, endAt });
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
+            return legacySuccess({ items: result.items.map((item) => toSnakeCase(item)), total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
         }
 
         // GET /admin/affiliates/rebates
@@ -173,7 +174,7 @@ export async function routeStagedAffiliates(
             const startAt = parseDateParam(parseOptionalString(url, "start_at"));
             const endAt = parseDateParam(parseOptionalString(url, "end_at"));
             const result = await svc.listRebateRecords({ page, pageSize, search, sortBy, sortOrder, startAt, endAt });
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
+            return legacySuccess({ items: result.items.map((item) => toSnakeCase(item)), total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
         }
 
         // GET /admin/affiliates/transfers
@@ -186,7 +187,7 @@ export async function routeStagedAffiliates(
             const startAt = parseDateParam(parseOptionalString(url, "start_at"));
             const endAt = parseDateParam(parseOptionalString(url, "end_at"));
             const result = await svc.listTransferRecords({ page, pageSize, search, sortBy, sortOrder, startAt, endAt });
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
+            return legacySuccess({ items: result.items.map((item) => toSnakeCase(item)), total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
         }
 
         return null;

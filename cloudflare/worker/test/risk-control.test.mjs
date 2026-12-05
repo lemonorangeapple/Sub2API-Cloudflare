@@ -252,4 +252,24 @@ test("admin risk control routes", async (t) => {
             assert.equal(r.status, 401);
         }
     });
+
+    await t.test("DELETE /hashes supports empty body and query param fallback", async () => {
+        const d = createDatabase();
+        await insertUser(d);
+        const tk = await createToken(d);
+
+        const emptyReq = await routeRequest(new Request(`${BASE}/hashes`, {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        assert.equal(emptyReq.status, 400);
+
+        const queryReq = await routeRequest(new Request(`${BASE}/hashes?input_hash=deadbeef`, {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        assert.equal(queryReq.status, 200);
+        const j = await queryReq.json();
+        assert.equal(typeof j.data.deleted, "boolean");
+    });
 });

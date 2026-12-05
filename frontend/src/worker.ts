@@ -1,9 +1,24 @@
+interface AssetsFetcher {
+  fetch(request: Request | string): Promise<Response>
+}
+
+interface FrontendWorkerEnv {
+  ASSETS?: AssetsFetcher
+}
+
 function isStaticAssetPath(pathname: string): boolean {
   return pathname.startsWith('/assets/') || /\.[a-z0-9]+$/i.test(pathname)
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request: Request, env: FrontendWorkerEnv): Promise<Response> {
+    if (!env.ASSETS) {
+      return new Response('Static ASSETS binding is not configured', {
+        status: 503,
+        headers: { 'content-type': 'text/plain; charset=utf-8' }
+      })
+    }
+
     const url = new URL(request.url)
     try {
       const response = await env.ASSETS.fetch(request)

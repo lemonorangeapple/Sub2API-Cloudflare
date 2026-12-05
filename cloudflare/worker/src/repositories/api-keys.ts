@@ -234,8 +234,8 @@ export class D1ApiKeyRepository {
         return (await this.findById(id))!;
     }
 
-    async update(id: number, userId: number, input: UpdateApiKeyInput): Promise<ApiKeyRecord | null> {
-        const existing = await this.findById(id, userId);
+    async update(id: number, userId: number | null, input: UpdateApiKeyInput): Promise<ApiKeyRecord | null> {
+        const existing = await this.findById(id, userId ?? undefined);
         if (existing === null) return null;
 
         const now = new Date().toISOString();
@@ -303,10 +303,14 @@ export class D1ApiKeyRepository {
 
         if (sets.length === 1) return existing;
 
-        values.push(id, userId);
+        const whereClause = userId !== null
+            ? "id = ? AND user_id = ? AND deleted_at IS NULL"
+            : "id = ? AND deleted_at IS NULL";
+        values.push(id);
+        if (userId !== null) values.push(userId);
         await runStatement(
             this.#db,
-            `UPDATE api_keys SET ${sets.join(", ")} WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+            `UPDATE api_keys SET ${sets.join(", ")} WHERE ${whereClause}`,
             values
         );
 
@@ -370,6 +374,19 @@ export class D1ApiKeyRepository {
              WHERE user_id = ? AND deleted_at IS NULL AND (name LIKE ? OR key LIKE ?)
              LIMIT ?`,
             [userId, pattern, pattern, limit]
+        );
+        return rows.map((row) => ({ id: row.id, name: row.name, userId: row.user_id }));
+    }
+
+    async searchAll(query: string, limit = 20): Promise<{ id: number; name: string; userId: number }[]> {
+        const pattern = `%${query.trim()}%`;
+        const rows = await allRows<{ id: number; name: string; user_id: number }>(
+            this.#db,
+            `SELECT id, name, user_id FROM api_keys
+             WHERE deleted_at IS NULL AND (name LIKE ? OR key LIKE ?)
+             ORDER BY id DESC
+             LIMIT ?`,
+            [pattern, pattern, limit]
         );
         return rows.map((row) => ({ id: row.id, name: row.name, userId: row.user_id }));
     }

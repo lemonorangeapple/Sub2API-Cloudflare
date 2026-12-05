@@ -5,6 +5,7 @@ import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1PaymentOrderService, PaymentOrderError } from "../services/payment-orders.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -17,6 +18,8 @@ const ORDERS_PATH = "/api/v1/admin/payment/orders";
 const ORDERS_ID = /^\/api\/v1\/admin\/payment\/orders\/(\d+)$/u;
 const ORDERS_ID_CANCEL = /^\/api\/v1\/admin\/payment\/orders\/(\d+)\/cancel$/u;
 const ORDERS_ID_RETRY = /^\/api\/v1\/admin\/payment\/orders\/(\d+)\/retry$/u;
+const ORDERS_ID_REFUND_QUERY = /^\/api\/v1\/admin\/payment\/orders\/(\d+)\/refund\/query$/u;
+const ORDERS_ID_REFUND = /^\/api\/v1\/admin\/payment\/orders\/(\d+)\/refund$/u;
 
 export interface StagedPaymentOrdersEnv {
     DB?: D1Database;
@@ -86,12 +89,16 @@ export async function routeStagedPaymentOrders(
 
     const cancelMatch = ORDERS_ID_CANCEL.exec(path);
     const retryMatch = ORDERS_ID_RETRY.exec(path);
+    const refundQueryMatch = ORDERS_ID_REFUND_QUERY.exec(path);
+    const refundMatch = ORDERS_ID_REFUND.exec(path);
     const idMatch = ORDERS_ID.exec(path);
 
     const isKnownPath =
         path === ORDERS_PATH ||
         cancelMatch !== null ||
         retryMatch !== null ||
+        refundQueryMatch !== null ||
+        refundMatch !== null ||
         idMatch !== null;
 
     if (!isKnownPath) return null;
@@ -113,14 +120,32 @@ export async function routeStagedPaymentOrders(
             const paymentType = parseQueryString(url, "payment_type");
             const keyword = parseQueryString(url, "keyword");
             const result = await service.list({ page, pageSize, userId, status, orderType, paymentType, keyword });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess({
+                items: result.items.map((item) => toSnakeCase(item)),
+                total: result.total,
+                page,
+                page_size: pageSize,
+            });
         }
 
-        // GET /api/v1/admin/payment/orders/:id — get detail
-        if (idMatch !== null && request.method === "GET" && !cancelMatch && !retryMatch) {
-            const id = Number(idMatch[1]);
-            const result = await service.getById(id);
-            return legacySuccess(result);
+        // POST /api/v1/admin/payment/orders/:id/refund/query — must precede /refund and :id
+        if (refundQueryMatch !== null && request.method === "POST") {
+            const id = Number(refundQueryMatch[1]);
+            const result = await service.queryRefund(id);
+            return legacySuccess(toSnakeCase(result));
+        }
+
+        // POST /api/v1/admin/payment/orders/:id/refund
+        if (refundMatch !== null && request.method === "POST") {
+            const id = Number(refundMatch[1]);
+            const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+            const result = await service.refundOrder(id, {
+                amount: body.amount !== undefined ? Number(body.amount) : undefined,
+                reason: typeof body.reason === "string" ? body.reason : undefined,
+                deductBalance: body.deduct_balance !== undefined ? Boolean(body.deduct_balance) : undefined,
+                force: body.force !== undefined ? Boolean(body.force) : undefined,
+            });
+            return legacySuccess(toSnakeCase(result));
         }
 
         // POST /api/v1/admin/payment/orders/:id/cancel — cancel order
@@ -135,6 +160,13 @@ export async function routeStagedPaymentOrders(
             const id = Number(retryMatch[1]);
             await service.retryFulfillment(id);
             return legacySuccess({ message: "fulfillment retried" });
+        }
+
+        // GET /api/v1/admin/payment/orders/:id — get detail
+        if (idMatch !== null && request.method === "GET" && !cancelMatch && !retryMatch && !refundQueryMatch && !refundMatch) {
+            const id = Number(idMatch[1]);
+            const result = await service.getById(id);
+            return legacySuccess(toSnakeCase(result));
         }
 
         return null;

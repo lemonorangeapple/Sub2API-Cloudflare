@@ -274,9 +274,9 @@ test("admin subscriptions", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.equal(j.data.successCount, 2);
-        assert.equal(j.data.createdCount, 2);
-        assert.equal(j.data.failedCount, 0);
+        assert.equal(j.data.success_count, 2);
+        assert.equal(j.data.created_count, 2);
+        assert.equal(j.data.failed_count, 0);
     });
 
     await t.test("GET /admin/groups/:id/subscriptions lists by group", async () => {
@@ -348,7 +348,7 @@ test("admin subscriptions", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.equal(j.data.id, sid);
-        assert.ok(typeof j.data.expiresInDays === "number");
+        assert.ok(typeof j.data.expires_in_days === "number");
     });
 
     await t.test("unauthenticated requests return 401", async () => {

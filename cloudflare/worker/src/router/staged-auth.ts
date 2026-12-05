@@ -26,6 +26,7 @@ import {
 import { TurnstileVerificationError, TurnstileVerifier } from "../services/turnstile.ts";
 import { UserProfileService } from "../services/user-profile.ts";
 import type { D1Database } from "../types/d1.ts";
+import { buildClearCookie, buildSetCookie, type CookieEnv } from "../utils/cookies.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -99,6 +100,7 @@ export interface StagedAuthEnv {
     JWT_REFRESH_TOKEN_EXPIRE_DAYS?: string;
     TOTP_ENCRYPTION_KEY?: string;
     RUN_MODE?: string;
+    CORS_ALLOWED_ORIGINS?: string;
 }
 
 export interface StagedAuthDependencies {
@@ -148,7 +150,7 @@ export async function routeStagedAuth(
             } else if (rawToken) {
                 await sessions.revokeToken(await cryptoHash(rawToken), clock());
             }
-            return clearOAuthCookies(legacySuccess({ message: "Logged out successfully" }), request);
+            return clearOAuthCookies(legacySuccess({ message: "Logged out successfully" }), request, env);
         }
 
         const services = createTokenServices(env, users, sessions, clock);
@@ -213,7 +215,7 @@ export async function routeStagedAuth(
                     completedPendingOAuth = true;
                 }
             ));
-            return completedPendingOAuth ? clearOAuthCookies(response, request) : response;
+            return completedPendingOAuth ? clearOAuthCookies(response, request, env) : response;
         }
 
         if (path === STAGED_AUTH_PATHS.refresh) {
@@ -245,7 +247,8 @@ export async function routeStagedAuth(
             const response = new Response(null, { status: 204 });
             response.headers.append("set-cookie", oauthBindTokenCookie(
                 bearerToken(request.headers.get("authorization")),
-                request
+                request,
+                env
             ));
             return response;
         }
@@ -405,13 +408,9 @@ function authFailure(error: unknown): Response {
     return legacyInternalError();
 }
 
-function clearOAuthCookies(response: Response, request: Request): Response {
-    const secure = new URL(request.url).protocol === "https:";
+function clearOAuthCookies(response: Response, request: Request, env?: CookieEnv): Response {
     for (const [name, path] of OAUTH_COOKIES) {
-        response.headers.append(
-            "set-cookie",
-            `${name}=; Path=${path}; Max-Age=0; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`
-        );
+        response.headers.append("set-cookie", buildClearCookie({ name, path, request, env }));
     }
     return response;
 }
@@ -425,16 +424,15 @@ function bearerToken(authorization: string | null): string {
     return match[1].trim();
 }
 
-function oauthBindTokenCookie(token: string, request: Request): string {
-    const secure = new URL(request.url).protocol === "https:";
-    return [
-        `oauth_bind_access_token=${encodeURIComponent(token)}`,
-        "Path=/api/v1/auth/oauth",
-        "Max-Age=600",
-        "HttpOnly",
-        "SameSite=Lax",
-        ...(secure ? ["Secure"] : [])
-    ].join("; ");
+function oauthBindTokenCookie(token: string, request: Request, env?: CookieEnv): string {
+    return buildSetCookie({
+        name: "oauth_bind_access_token",
+        value: token,
+        path: "/api/v1/auth/oauth",
+        maxAgeSeconds: 600,
+        request,
+        env
+    });
 }
 
 async function cryptoHash(value: string): Promise<string> {

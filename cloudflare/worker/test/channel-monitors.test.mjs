@@ -65,9 +65,10 @@ test("channel monitors", async (t) => {
         assert.equal(j.data.name, "Test Monitor");
         assert.equal(j.data.provider, "openai");
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.primaryModel, "gpt-4o");
-        assert.equal(j.data.intervalSeconds, 300);
-        assert.equal(j.data.apiKeyMasked, "***");
+        assert.equal(j.data.primary_model, "gpt-4o");
+        assert.equal(j.data.interval_seconds, 300);
+        assert.equal(j.data.api_key_masked, "sk-t***");
+        assert.equal(j.data.api_key_encrypted, undefined);
     });
 
     await t.test("POST rejects missing name", async () => {
@@ -141,7 +142,8 @@ test("channel monitors", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.data.name, "Updated Monitor");
         assert.equal(j.data.enabled, false);
-        assert.equal(j.data.intervalSeconds, 600);
+        assert.equal(j.data.interval_seconds, 600);
+        assert.equal(j.data.api_key_encrypted, undefined);
     });
 
     await t.test("DELETE /admin/channel-monitors/:id deletes monitor", async () => {

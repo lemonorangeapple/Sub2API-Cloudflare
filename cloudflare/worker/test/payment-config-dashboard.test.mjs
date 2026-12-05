@@ -57,14 +57,15 @@ test("admin payment config and dashboard", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.equal(typeof j.data.enabled, "boolean");
-        assert.equal(typeof j.data.minAmount, "number");
+        assert.equal(typeof j.data.min_amount, "number");
+        assert.equal(typeof j.data.product_name_prefix, "string");
     });
 
     await t.test("PUT /admin/payment/config updates config", async () => {
         const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin")();
         const r = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/config`, {
             method: "PUT", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
-            body: JSON.stringify({ enabled: true, min_amount: 10, max_amount: 10000 })
+            body: JSON.stringify({ enabled: true, min_amount: 10, max_amount: 10000, help_text: "Need help?" })
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
@@ -73,7 +74,8 @@ test("admin payment config and dashboard", async (t) => {
         const r2 = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/config`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
         const j2 = await r2.json();
         assert.equal(j2.data.enabled, true);
-        assert.equal(j2.data.minAmount, 10);
+        assert.equal(j2.data.min_amount, 10);
+        assert.equal(j2.data.help_text, "Need help?");
     });
 
     await t.test("GET /admin/payment/dashboard returns stats", async () => {
@@ -85,10 +87,14 @@ test("admin payment config and dashboard", async (t) => {
         const r = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/dashboard`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
         const j = await r.json();
         assert.equal(j.code, 0);
-        assert.equal(j.data.totalOrders, 3);
-        assert.equal(j.data.totalRevenue, 150);
-        assert.equal(j.data.pendingOrders, 1);
-        assert.equal(j.data.paidOrders, 2);
+        assert.equal(j.data.total_orders, 3);
+        assert.equal(j.data.total_revenue, 150);
+        assert.equal(j.data.pending_orders, 1);
+        assert.equal(j.data.paid_orders, 2);
+        assert.equal(j.data.total_amount, 150);
+        assert.equal(Array.isArray(j.data.daily_series), true);
+        assert.equal(Array.isArray(j.data.payment_methods), true);
+        assert.equal(Array.isArray(j.data.top_users), true);
     });
 
     await t.test("GET /admin/payment/dashboard respects days param", async () => {
@@ -97,7 +103,7 @@ test("admin payment config and dashboard", async (t) => {
         const r = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/dashboard?days=7`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
         const j = await r.json();
         assert.equal(j.code, 0);
-        assert.equal(j.data.periodDays, 7);
+        assert.equal(j.data.period_days, 7);
     });
 
     await t.test("returns 401 without auth", async () => {

@@ -103,6 +103,7 @@ test("user-facing payment routes", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.equal(typeof j.data.enabled, "boolean");
+        assert.equal(typeof j.data.payment_enabled, "boolean");
         assert.equal(typeof j.data.min_amount, "number");
         assert.equal(typeof j.data.stripe_publishable_key, "string");
     });
@@ -118,7 +119,9 @@ test("user-facing payment routes", async (t) => {
         assert.equal(j.code, 0);
         assert.equal(j.data.length, 1);
         assert.equal(j.data[0].name, "Basic");
-        assert.equal(j.data[0].groupPlatform, "openai");
+        assert.equal(j.data[0].group_platform, "openai");
+        assert.equal(Array.isArray(j.data[0].features), true);
+        assert.equal(typeof j.data[0].for_sale, "boolean");
     });
 
     await t.test("GET /payment/limits returns limits", async () => {
@@ -133,6 +136,9 @@ test("user-facing payment routes", async (t) => {
         assert.ok(j.data.methods.alipay);
         assert.ok(j.data.methods.wxpay);
         assert.equal(j.data.methods.alipay.currency, "CNY");
+        assert.equal(j.data.methods.alipay.available, true);
+        assert.equal(typeof j.data.methods.alipay.daily_used, "number");
+        assert.equal(typeof j.data.methods.alipay.daily_remaining, "number");
     });
 
     await t.test("GET /payment/checkout-info returns checkout info", async () => {
@@ -146,7 +152,8 @@ test("user-facing payment routes", async (t) => {
         assert.equal(j.code, 0);
         assert.ok(Array.isArray(j.data.plans));
         assert.equal(typeof j.data.methods, "object");
-        assert.equal(typeof j.data.globalMin, "number");
+        assert.equal(typeof j.data.global_min, "number");
+        assert.equal(typeof j.data.global_max, "number");
     });
 
     await t.test("POST /payment/orders creates order", async () => {
@@ -229,7 +236,7 @@ test("user-facing payment routes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.equal(j.data.outTradeNo, otn);
+        assert.equal(j.data.out_trade_no, otn);
         assert.equal(j.data.status, "PAID");
     });
 
@@ -305,5 +312,42 @@ test("user-facing payment routes", async (t) => {
             method: "POST", headers: { authorization: `Bearer ${tk}` }
         }), env(d));
         assert.equal(r.status, 400);
+    });
+
+    await t.test("POST /payment/public/orders/resolve resolves via signed resume token", async () => {
+        const { WeChatPaymentResumeService } = await import("../src/services/wechat-payment-oauth.ts");
+        const d = db();
+        const uid = await insUser(d);
+        const otn = `RES_${Date.now()}`;
+        await insOrder(d, { user_id: uid, out_trade_no: otn, payment_type: "wxpay", order_type: "balance", amount: 50, status: "COMPLETED" });
+        const resumeKey = new TextEncoder().encode("resume-signing-secret-test-key");
+        const resumeSvc = new WeChatPaymentResumeService(resumeKey, [], () => Date.now());
+        const resumeToken = await resumeSvc.create({
+            openId: "ox_test_user_1",
+            paymentType: "wxpay",
+            amount: "50",
+            orderType: "balance",
+            planId: 0,
+            redirectTo: "/recharge",
+            scope: "snsapi_base",
+        });
+
+        const testEnv = { ...env(d), PAYMENT_RESUME_SIGNING_KEY: "resume-signing-secret-test-key" };
+        const res = await routeRequest(new Request(`${BASE}/api/v1/payment/public/orders/resolve`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ resume_token: resumeToken }),
+        }), testEnv);
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.data.out_trade_no, otn);
+        assert.equal(body.data.paid, true);
+
+        const bad = await routeRequest(new Request(`${BASE}/api/v1/payment/public/orders/resolve`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ resume_token: "invalid.token" }),
+        }), testEnv);
+        assert.equal(bad.status, 400);
     });
 });

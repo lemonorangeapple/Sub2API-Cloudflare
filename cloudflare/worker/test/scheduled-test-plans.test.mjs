@@ -62,12 +62,12 @@ test("scheduled test plans", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.accountId, accountId);
-        assert.equal(j.data.modelId, "gpt-4o");
-        assert.equal(j.data.cronExpression, "*/30 * * * *");
+        assert.equal(j.data.account_id, accountId);
+        assert.equal(j.data.model_id, "gpt-4o");
+        assert.equal(j.data.cron_expression, "*/30 * * * *");
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.maxResults, 100);
-        assert.equal(j.data.autoRecover, false);
+        assert.equal(j.data.max_results, 100);
+        assert.equal(j.data.auto_recover, false);
     });
 
     await t.test("POST applies defaults", async () => {
@@ -78,10 +78,10 @@ test("scheduled test plans", async (t) => {
             body: JSON.stringify({ account_id: accountId, cron_expression: "0 * * * *" })
         }), env(d));
         const j = await r.json();
-        assert.equal(j.data.modelId, "");
+        assert.equal(j.data.model_id, "");
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.maxResults, 50);
-        assert.equal(j.data.autoRecover, false);
+        assert.equal(j.data.max_results, 50);
+        assert.equal(j.data.auto_recover, false);
     });
 
     await t.test("POST rejects missing account_id", async () => {
@@ -148,8 +148,8 @@ test("scheduled test plans", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, false);
-        assert.equal(j.data.maxResults, 200);
-        assert.equal(j.data.autoRecover, true);
+        assert.equal(j.data.max_results, 200);
+        assert.equal(j.data.auto_recover, true);
     });
 
     await t.test("PUT rejects invalid cron", async () => {
@@ -222,7 +222,7 @@ test("scheduled test plans", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.length, 1);
-        assert.equal(j.data[0].accountId, accountId);
+        assert.equal(j.data[0].account_id, accountId);
     });
 
     await t.test("non-admin gets 403", async () => {

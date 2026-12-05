@@ -3,8 +3,10 @@ import { D1AuthUserRepository } from "../repositories/auth-users.ts";
 import { AccessAuthError, AccessAuthService } from "../services/access-auth.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
+import { type SubscriptionPlanRecord } from "../repositories/payment-plans.ts";
 import { D1PaymentPlanService, PaymentPlanError } from "../services/payment-plans.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -15,6 +17,42 @@ import {
 
 const PLANS_PATH = "/api/v1/admin/payment/plans";
 const PLANS_ID = /^\/api\/v1\/admin\/payment\/plans\/(\d+)$/u;
+
+function parseFeatures(value: string): string[] {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) return parsed.map((v) => String(v).trim()).filter(Boolean);
+        } catch {
+            // fall through to newline split
+        }
+    }
+    return trimmed.split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+function normalizeFeaturesInput(value: unknown): string | undefined {
+    if (value === undefined) return undefined;
+    if (Array.isArray(value)) return JSON.stringify(value.map(String));
+    if (typeof value === "string") return value;
+    return "";
+}
+
+function normalizeForSale(value: unknown): number | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value === "boolean") return value ? 1 : 0;
+    if (typeof value === "number") return value ? 1 : 0;
+    return 0;
+}
+
+function transformPlanForResponse(plan: SubscriptionPlanRecord): Record<string, unknown> {
+    return toSnakeCase({
+        ...plan,
+        features: parseFeatures(plan.features),
+        forSale: plan.forSale === 1,
+    }) as Record<string, unknown>;
+}
 
 export interface StagedPaymentPlansEnv {
     DB?: D1Database;
@@ -88,7 +126,7 @@ export async function routeStagedPaymentPlans(
         // GET /api/v1/admin/payment/plans — list
         if (path === PLANS_PATH && request.method === "GET") {
             const plans = await service.list();
-            return legacySuccess(plans);
+            return legacySuccess(plans.map(transformPlanForResponse));
         }
 
         // POST /api/v1/admin/payment/plans — create
@@ -97,8 +135,8 @@ export async function routeStagedPaymentPlans(
                 group_id: number; name: string; description?: string;
                 price: number; original_price?: number | null;
                 validity_days?: number; validity_unit?: string;
-                features?: string; product_name?: string;
-                for_sale?: number; sort_order?: number;
+                features?: string | string[]; product_name?: string;
+                for_sale?: number | boolean; sort_order?: number;
             };
             if (!body || typeof body.name !== "string" || typeof body.price !== "number" || !body.group_id) {
                 return legacyError(400, "name, price, and group_id are required", "INVALID_BODY");
@@ -111,19 +149,19 @@ export async function routeStagedPaymentPlans(
                 originalPrice: body.original_price,
                 validityDays: body.validity_days,
                 validityUnit: body.validity_unit,
-                features: body.features,
+                features: normalizeFeaturesInput(body.features),
                 productName: body.product_name,
-                forSale: body.for_sale,
+                forSale: normalizeForSale(body.for_sale),
                 sortOrder: body.sort_order,
             });
-            return legacySuccess(created);
+            return legacySuccess(transformPlanForResponse(created));
         }
 
         // GET /api/v1/admin/payment/plans/:id — get by id
         if (idMatch !== null && request.method === "GET") {
             const id = Number(idMatch[1]);
             const plan = await service.getById(id);
-            return legacySuccess(plan);
+            return legacySuccess(transformPlanForResponse(plan));
         }
 
         // PUT /api/v1/admin/payment/plans/:id — update
@@ -133,8 +171,8 @@ export async function routeStagedPaymentPlans(
                 group_id?: number; name?: string; description?: string;
                 price?: number; original_price?: number | null;
                 validity_days?: number; validity_unit?: string;
-                features?: string; product_name?: string;
-                for_sale?: number; sort_order?: number;
+                features?: string | string[]; product_name?: string;
+                for_sale?: number | boolean; sort_order?: number;
             };
             if (!body || typeof body !== "object") {
                 return legacyError(400, "Request body must be a JSON object", "INVALID_BODY");
@@ -147,12 +185,12 @@ export async function routeStagedPaymentPlans(
                 originalPrice: body.original_price,
                 validityDays: body.validity_days,
                 validityUnit: body.validity_unit,
-                features: body.features,
+                features: normalizeFeaturesInput(body.features),
                 productName: body.product_name,
-                forSale: body.for_sale,
+                forSale: normalizeForSale(body.for_sale),
                 sortOrder: body.sort_order,
             });
-            return legacySuccess(updated);
+            return legacySuccess(transformPlanForResponse(updated));
         }
 
         // DELETE /api/v1/admin/payment/plans/:id — delete

@@ -6,6 +6,7 @@ import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1SubscriptionService, SubscriptionError } from "../services/subscriptions.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -18,6 +19,7 @@ const SUBS_PATH = "/api/v1/subscriptions";
 const ACTIVE_PATH = "/api/v1/subscriptions/active";
 const PROGRESS_PATH = "/api/v1/subscriptions/progress";
 const SUMMARY_PATH = "/api/v1/subscriptions/summary";
+const PROGRESS_BY_ID_PATH = /^\/api\/v1\/subscriptions\/(\d+)\/progress$/u;
 
 export interface StagedSubscriptionsUserEnv {
     DB?: D1Database;
@@ -71,7 +73,13 @@ export async function routeStagedSubscriptionsUser(
     const path = url.pathname;
     const clock = dependencies.clock ?? Date.now;
 
-    const isKnownPath = path === SUBS_PATH || path === ACTIVE_PATH || path === PROGRESS_PATH || path === SUMMARY_PATH;
+    const progressByIdMatch = PROGRESS_BY_ID_PATH.exec(path);
+    const isKnownPath =
+        path === SUBS_PATH ||
+        path === ACTIVE_PATH ||
+        path === PROGRESS_PATH ||
+        path === SUMMARY_PATH ||
+        progressByIdMatch !== null;
     if (!isKnownPath) return null;
     if (env.DB === undefined) return routerError(503, "database_not_configured", "Configure the Cloudflare D1 DB binding");
 
@@ -83,7 +91,7 @@ export async function routeStagedSubscriptionsUser(
         // GET /api/v1/subscriptions — list all user subscriptions
         if (path === SUBS_PATH && request.method === "GET") {
             const subs = await service.listByUser(auth.userId);
-            return legacySuccess(subs);
+            return legacySuccess(subs.map((s) => toSnakeCase(s)));
         }
 
         // GET /api/v1/subscriptions/active — list active subscriptions
@@ -118,7 +126,7 @@ export async function routeStagedSubscriptionsUser(
             for (const sub of activeSubs) {
                 try {
                     const progress = await service.getProgress(sub.id);
-                    progressList.push(progress);
+                    progressList.push(toSnakeCase(progress));
                 } catch {
                     continue;
                 }
@@ -126,11 +134,23 @@ export async function routeStagedSubscriptionsUser(
             return legacySuccess(progressList);
         }
 
+        // GET /api/v1/subscriptions/:id/progress — get specific subscription progress
+        if (progressByIdMatch !== null && request.method === "GET") {
+            const subId = Number(progressByIdMatch[1]);
+            const existing = await repo.getById(subId);
+            if (!existing || existing.userId !== auth.userId) {
+                return legacyError(404, "Subscription not found", "SUBSCRIPTION_NOT_FOUND");
+            }
+            const progress = await service.getProgress(subId);
+            return legacySuccess(toSnakeCase(progress));
+        }
+
         // GET /api/v1/subscriptions/summary — get subscription summary
         if (path === SUMMARY_PATH && request.method === "GET") {
             const activeSubs = await repo.listActiveByUser(auth.userId);
             const subscriptions = [];
             let totalUsedUsd = 0;
+            const nowIso = new Date(clock()).toISOString();
             for (const sub of activeSubs) {
                 const full = await repo.getById(sub.id);
                 if (full) {
@@ -140,6 +160,9 @@ export async function routeStagedSubscriptionsUser(
                         group_id: full.groupId,
                         group_name: full.groupName,
                         status: full.status,
+                        daily_progress: null,
+                        weekly_progress: null,
+                        monthly_progress: null,
                         daily_usage_usd: full.dailyUsageUsd,
                         daily_limit_usd: null,
                         weekly_usage_usd: full.weeklyUsageUsd,
@@ -147,6 +170,7 @@ export async function routeStagedSubscriptionsUser(
                         monthly_usage_usd: full.monthlyUsageUsd,
                         monthly_limit_usd: null,
                         expires_at: full.expiresAt,
+                        days_remaining: daysBetween(nowIso, full.expiresAt),
                     });
                 }
             }

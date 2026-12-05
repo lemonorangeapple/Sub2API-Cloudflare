@@ -72,11 +72,11 @@ test("error passthrough rules", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.data.name, "Context Limit");
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.matchMode, "all");
-        assert.deepEqual(j.data.errorCodes, [422]);
+        assert.equal(j.data.match_mode, "all");
+        assert.deepEqual(j.data.error_codes, [422]);
         assert.deepEqual(j.data.keywords, ["context limit"]);
-        assert.equal(j.data.passthroughCode, true);
-        assert.equal(j.data.passthroughBody, true);
+        assert.equal(j.data.passthrough_code, true);
+        assert.equal(j.data.passthrough_body, true);
     });
 
     await t.test("POST /admin/error-passthrough-rules applies defaults", async () => {
@@ -88,10 +88,10 @@ test("error passthrough rules", async (t) => {
         const j = await r.json();
         assert.equal(j.data.enabled, true);
         assert.equal(j.data.priority, 0);
-        assert.equal(j.data.matchMode, "any");
-        assert.equal(j.data.passthroughCode, true);
-        assert.equal(j.data.passthroughBody, true);
-        assert.equal(j.data.skipMonitoring, false);
+        assert.equal(j.data.match_mode, "any");
+        assert.equal(j.data.passthrough_code, true);
+        assert.equal(j.data.passthrough_body, true);
+        assert.equal(j.data.skip_monitoring, false);
         assert.deepEqual(j.data.keywords, []);
         assert.deepEqual(j.data.platforms, []);
     });
@@ -168,7 +168,7 @@ test("error passthrough rules", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.data.name, "Updated Rule");
         assert.equal(j.data.enabled, false);
-        assert.equal(j.data.skipMonitoring, true);
+        assert.equal(j.data.skip_monitoring, true);
     });
 
     await t.test("PUT /admin/error-passthrough-rules/:id returns 404", async () => {

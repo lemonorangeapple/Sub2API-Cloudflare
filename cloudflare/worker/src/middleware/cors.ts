@@ -9,6 +9,12 @@ const DEFAULT_ALLOW_HEADERS = [
     "Authorization",
     "X-CSRF-Token",
     "X-API-Key",
+    "api-key",
+    "x-goog-api-key",
+    "anthropic-version",
+    "anthropic-beta",
+    "idempotency-key",
+    "x-request-id",
     "X-Admin-UI-Request",
     "X-User-UI-Request",
     "Accept-Language",
@@ -112,24 +118,28 @@ export function buildCORSHeaders(
 ): HeadersInit {
     const headers = new Headers();
 
-    if (allowAll) {
+    if (allowAll && origin !== "" && allowCredentials) {
+        // Browsers reject wildcard '*' paired with withCredentials: true; reflect the exact Origin instead.
+        headers.set("Access-Control-Allow-Origin", origin);
+        headers.set("Vary", "Origin");
+        headers.set("Access-Control-Allow-Credentials", "true");
+    } else if (allowAll) {
         headers.set("Access-Control-Allow-Origin", "*");
+        allowCredentials = false;
     } else if (origin !== "") {
         headers.set("Access-Control-Allow-Origin", origin);
         headers.set("Vary", "Origin");
-    }
-
-    // Wildcard + credentials are incompatible per spec
-    if (allowAll) {
-        allowCredentials = false;
-    }
-    if (allowCredentials) {
-        headers.set("Access-Control-Allow-Credentials", "true");
+        if (allowCredentials) {
+            headers.set("Access-Control-Allow-Credentials", "true");
+        }
     }
 
     headers.set("Access-Control-Allow-Headers", getAllowHeadersValue());
     headers.set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE, PATCH");
-    headers.set("Access-Control-Expose-Headers", "ETag, Server-Timing");
+    headers.set(
+        "Access-Control-Expose-Headers",
+        "ETag, Server-Timing, x-sub2api-account-id, x-sub2api-upstream-latency-ms, x-request-id, content-disposition"
+    );
     headers.set("Access-Control-Max-Age", "86400");
 
     return headers;

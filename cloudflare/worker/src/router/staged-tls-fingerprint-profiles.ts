@@ -6,6 +6,7 @@ import { ProfileError, D1TLSFingerprintProfileService } from "../services/tls-fi
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -91,7 +92,7 @@ export async function routeStagedTLSFingerprintProfiles(
 
         if (path === PROFILES_PATH && request.method === "GET") {
             const profiles = await service.list();
-            return legacySuccess(profiles);
+            return legacySuccess(toSnakeCase(profiles));
         }
 
         if (path === PROFILES_PATH && request.method === "POST") {
@@ -114,13 +115,13 @@ export async function routeStagedTLSFingerprintProfiles(
                 psk_modes: body.psk_modes as number[] | undefined,
                 extensions: body.extensions as number[] | undefined
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         if (profileIdMatch !== null && request.method === "GET") {
             const id = Number(profileIdMatch[1]);
             const profile = await service.getProfileById(id);
-            return legacySuccess(profile);
+            return legacySuccess(toSnakeCase(profile));
         }
 
         if (profileIdMatch !== null && request.method === "PUT") {
@@ -144,7 +145,7 @@ export async function routeStagedTLSFingerprintProfiles(
                 psk_modes: body.psk_modes as number[] | undefined,
                 extensions: body.extensions as number[] | undefined
             });
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         if (profileIdMatch !== null && request.method === "DELETE") {

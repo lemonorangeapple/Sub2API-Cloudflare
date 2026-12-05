@@ -1,6 +1,7 @@
 import type { D1Database } from "../types/d1.ts";
-import { D1PaymentOrderRepository, type PaymentOrderRecord } from "../repositories/payment-orders.ts";
-import { firstRow, runStatement } from "../repositories/d1.ts";
+import { D1PaymentOrderRepository } from "../repositories/payment-orders.ts";
+import { firstRow } from "../repositories/d1.ts";
+import { fulfillPaymentOrder } from "./payment-fulfillment.ts";
 
 export class PaymentWebhookError extends Error {
     readonly status: number;
@@ -55,7 +56,7 @@ export class D1PaymentWebhookService {
         const paidAt = new Date().toISOString();
         const changed = await this.#orders.markPaidIfPending(order.id, stringValue(object.id, event.id) || orderId, paidAt);
         if (!changed) return { received: true, duplicate: true };
-        await this.#fulfillBalance(order, paidAt);
+        await fulfillPaymentOrder(this.#db, this.#orders, order, paidAt, "webhook");
         return { received: true };
     }
 
@@ -83,17 +84,8 @@ export class D1PaymentWebhookService {
         const paidAt = new Date().toISOString();
         const changed = await this.#orders.markPaidIfPending(order.id, stringValue(object?.id, event.id) || orderId, paidAt);
         if (!changed) return { received: true, duplicate: true };
-        await this.#fulfillBalance(order, paidAt);
+        await fulfillPaymentOrder(this.#db, this.#orders, order, paidAt, "webhook");
         return { received: true };
-    }
-
-    async #fulfillBalance(order: PaymentOrderRecord, timestamp: string): Promise<void> {
-        if (order.orderType !== "balance") {
-            await this.#orders.writeAuditLog(String(order.id), "ORDER_PAID", "Payment verified; subscription fulfillment requires plan mapping", "webhook");
-            return;
-        }
-        await runStatement(this.#db, "UPDATE users SET balance = balance + ?, updated_at = ? WHERE id = ?", [order.amount, timestamp, order.userId]);
-        await this.#orders.writeAuditLog(String(order.id), "ORDER_FULFILLED", `Balance credited: ${order.amount}`, "webhook");
     }
 }
 

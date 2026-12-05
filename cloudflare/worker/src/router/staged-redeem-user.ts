@@ -5,6 +5,7 @@ import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1RedeemCodeService, RedeemCodeError } from "../services/redeem-codes.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -77,14 +78,14 @@ export async function routeStagedRedeemUser(
                 return legacyError(400, "code is required", "INVALID_BODY");
             }
             const result = await service.redeem(auth.userId, body.code);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         if (path === REDEEM_HISTORY_PATH && request.method === "GET") {
             const limitStr = url.searchParams.get("limit");
             const limit = limitStr ? Math.min(Math.max(1, Number(limitStr)), 100) : 25;
             const history = await service.listByUser(auth.userId, limit);
-            return legacySuccess(history);
+            return legacySuccess(history.map((item) => toSnakeCase(item)));
         }
 
         return null;

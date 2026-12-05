@@ -66,7 +66,7 @@ export async function routeStagedAdminSystem(
 
     try {
         await authenticateAdmin(request, env, Date.now);
-        const svc = new D1AdminSystemService(env);
+        const svc = new D1AdminSystemService({ ...env } as Record<string, unknown>);
 
         // GET /admin/system/version
         if (SYSTEM_VERSION_RE.test(pathname) && method === "GET") {

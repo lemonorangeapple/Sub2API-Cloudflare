@@ -6,6 +6,7 @@ import { AccessAuthError, AccessAuthService } from "../services/access-auth.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -226,7 +227,7 @@ export async function routeStagedChannelsUser(
             out.push({ name: ch.name, description: ch.description, platforms: sections });
         }
 
-        return legacySuccess(out);
+        return legacySuccess(toSnakeCase(out));
     } catch (error: unknown) {
         if (error instanceof AccessAuthError) return middlewareAuthError(401, error.code, error.message);
         return legacyInternalError();

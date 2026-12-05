@@ -2,11 +2,14 @@ import { D1ApiKeyRepository, type ApiKeyRecord } from "../repositories/api-keys.
 import { D1AuthSessionRepository } from "../repositories/auth-sessions.ts";
 import { D1AuthUserRepository } from "../repositories/auth-users.ts";
 import { allRows } from "../repositories/d1.ts";
+import { D1GroupRepository } from "../repositories/groups.ts";
 import { AccessAuthError, AccessAuthService } from "../services/access-auth.ts";
 import { ApiKeyError, D1ApiKeyService } from "../services/api-keys.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
+import { D1GroupService } from "../services/groups.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -85,7 +88,7 @@ function optionalBoolean(body: Record<string, unknown>, key: string): boolean | 
     return undefined;
 }
 
-async function authenticateAdmin(
+async function authenticateUser(
     request: Request,
     env: StagedApiKeysEnv,
     clock: () => number
@@ -119,6 +122,45 @@ function parseOptionalInt(url: URL, key: string): number | undefined {
     return Number.isInteger(parsed) ? parsed : undefined;
 }
 
+function computeResetAt(windowStart: string | null, durationMs: number): string | null {
+    if (!windowStart) return null;
+    const startMs = Date.parse(windowStart);
+    return Number.isFinite(startMs) ? new Date(startMs + durationMs).toISOString() : null;
+}
+
+async function loadGroupMap(
+    db: D1Database,
+    groupIds: Array<number | null | undefined>
+): Promise<Map<number, Record<string, unknown>>> {
+    const validIds = [...new Set(groupIds.filter((id): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0))];
+    const map = new Map<number, Record<string, unknown>>();
+    if (validIds.length === 0) return map;
+    const groupRepo = new D1GroupRepository(db);
+    const groupSvc = new D1GroupService(db);
+    const records = await groupRepo.findByIds(validIds);
+    for (const record of records) {
+        map.set(record.id, groupSvc.toGroupJson(record));
+    }
+    return map;
+}
+
+function formatApiKey(
+    record: ApiKeyRecord,
+    groupMap?: Map<number, Record<string, unknown>>
+): Record<string, unknown> {
+    const snake = toSnakeCase(record) as Record<string, unknown>;
+    delete snake.deleted_at;
+    return {
+        ...snake,
+        last_used_ip: null,
+        current_concurrency: 0,
+        reset_5h_at: computeResetAt(record.window5hStart, 5 * 3_600_000),
+        reset_1d_at: computeResetAt(record.window1dStart, 24 * 3_600_000),
+        reset_7d_at: computeResetAt(record.window7dStart, 7 * 24 * 3_600_000),
+        ...(record.groupId !== null && groupMap?.has(record.groupId) ? { group: groupMap.get(record.groupId) } : {})
+    };
+}
+
 export async function routeStagedApiKeys(
     request: Request,
     env: StagedApiKeysEnv,
@@ -146,7 +188,7 @@ export async function routeStagedApiKeys(
     }
 
     try {
-        const auth = await authenticateAdmin(request, env, clock);
+        const auth = await authenticateUser(request, env, clock);
         const repository = new D1ApiKeyRepository(env.DB);
         const service = new D1ApiKeyService(repository);
 
@@ -176,8 +218,9 @@ export async function routeStagedApiKeys(
                     orderDir
                 });
 
+                const groupMap = await loadGroupMap(env.DB, result.items.map((item) => item.groupId));
                 return legacySuccess({
-                    items: result.items.map(maskKey),
+                    items: result.items.map((item) => formatApiKey(item, groupMap)),
                     total: result.total,
                     page,
                     page_size: pageSize
@@ -189,25 +232,35 @@ export async function routeStagedApiKeys(
                 if (body === null || typeof body !== "object" || Array.isArray(body)) {
                     return legacyError(400, "Request body must be a JSON object", "INVALID_BODY");
                 }
+                const customKey = optionalString(body, "custom_key") ?? optionalString(body, "key");
+                let expiresAt = optionalString(body, "expires_at");
+                if (expiresAt === undefined) {
+                    const expiresInDays = optionalNumber(body, "expires_in_days");
+                    if (expiresInDays !== undefined && expiresInDays > 0) {
+                        expiresAt = new Date(clock() + Math.round(expiresInDays * 86_400_000)).toISOString();
+                    }
+                }
                 const created = await service.createKey(auth.userId, {
                     name: stringField(body, "name"),
-                    key: optionalString(body, "key"),
+                    key: customKey,
                     group_id: optionalNumber(body, "group_id"),
                     ip_whitelist: optionalStringArray(body, "ip_whitelist"),
                     ip_blacklist: optionalStringArray(body, "ip_blacklist"),
                     quota: optionalNumber(body, "quota"),
-                    expires_at: optionalString(body, "expires_at"),
+                    expires_at: expiresAt,
                     rate_limit_5h: optionalNumber(body, "rate_limit_5h"),
                     rate_limit_1d: optionalNumber(body, "rate_limit_1d"),
                     rate_limit_7d: optionalNumber(body, "rate_limit_7d")
                 });
-                return legacySuccess(maskKey(created));
+                const groupMap = await loadGroupMap(env.DB, [created.groupId]);
+                return legacySuccess(formatApiKey(created, groupMap));
             }
 
             if (hasKeyParam && keyId !== undefined) {
                 if (request.method === "GET") {
                     const key = await service.getKeyById(keyId, auth.userId);
-                    return legacySuccess(maskKey(key));
+                    const groupMap = await loadGroupMap(env.DB, [key.groupId]);
+                    return legacySuccess(formatApiKey(key, groupMap));
                 }
 
                 if (request.method === "PUT") {
@@ -227,9 +280,10 @@ export async function routeStagedApiKeys(
                         rate_limit_1d: optionalNumber(body, "rate_limit_1d"),
                         rate_limit_7d: optionalNumber(body, "rate_limit_7d"),
                         reset_quota: optionalBoolean(body, "reset_quota"),
-                        reset_rate_limits: optionalBoolean(body, "reset_rate_limits")
+                        reset_rate_limits: optionalBoolean(body, "reset_rate_limits") ?? optionalBoolean(body, "reset_rate_limit_usage")
                     });
-                    return legacySuccess(maskKey(updated));
+                    const groupMap = await loadGroupMap(env.DB, [updated.groupId]);
+                    return legacySuccess(formatApiKey(updated, groupMap));
                 }
 
                 if (request.method === "DELETE") {
@@ -241,19 +295,20 @@ export async function routeStagedApiKeys(
             return routerError(405, "method_not_allowed", `${path} method not allowed`);
         }
 
-        if (path === AVAILABLE_GROUPS_PATH && request.method === "GET") {
-            const available = await allRows<Record<string, unknown>>(
-                env.DB,
-                `SELECT g.* FROM groups g
-                 JOIN user_allowed_groups uag ON g.id = uag.group_id
-                 WHERE uag.user_id = ? AND g.deleted_at IS NULL AND g.status = 'active'
-                 ORDER BY g.sort_order, g.name`,
-                [auth.userId]
-            );
-            return legacySuccess({ groups: available });
+        if (path === AVAILABLE_GROUPS_PATH) {
+            if (request.method !== "GET") {
+                return routerError(405, "method_not_allowed", `${path} requires GET`, { allow: "GET" });
+            }
+            const groupRepo = new D1GroupRepository(env.DB);
+            const groupSvc = new D1GroupService(env.DB);
+            const groups = await groupRepo.listAvailableForUser(auth.userId, new Date(clock()).toISOString());
+            return legacySuccess(groups.map((group) => groupSvc.toGroupJson(group)));
         }
 
-        if (path === USER_GROUP_RATES_PATH && request.method === "GET") {
+        if (path === USER_GROUP_RATES_PATH) {
+            if (request.method !== "GET") {
+                return routerError(405, "method_not_allowed", `${path} requires GET`, { allow: "GET" });
+            }
             const rates = await allRows<{ group_id: number; rate_multiplier: number | null; rpm_override: number | null }>(
                 env.DB,
                 `SELECT ugrm.group_id, ugrm.rate_multiplier, ugrm.rpm_override
@@ -266,10 +321,11 @@ export async function routeStagedApiKeys(
             for (const r of rates) {
                 if (r.rate_multiplier !== null) ratesMap[String(r.group_id)] = r.rate_multiplier;
             }
-            return legacySuccess({ rates: ratesMap });
+            return legacySuccess(ratesMap);
         }
 
-        if (adminKeyMatch !== null && isAdmin) {
+        if (adminKeyMatch !== null) {
+            if (!isAdmin) return middlewareAuthError(403, "FORBIDDEN", "Admin access required");
             const targetId = Number(adminKeyMatch[1]);
             if (request.method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
@@ -277,49 +333,54 @@ export async function routeStagedApiKeys(
                     return legacyError(400, "Request body must be a JSON object", "INVALID_BODY");
                 }
                 const adminRepo = new D1ApiKeyRepository(env.DB);
-                const updated = await adminRepo.update(targetId, 0, {
-                    groupId: optionalNumber(body, "group_id"),
-                    resetRateLimits: optionalBoolean(body, "reset_rate_limits")
+                const updated = await adminRepo.update(targetId, null, {
+                    groupId: body.group_id === null ? null : optionalNumber(body, "group_id"),
+                    resetRateLimits: optionalBoolean(body, "reset_rate_limits") ?? optionalBoolean(body, "reset_rate_limit_usage")
                 });
                 if (updated === null) {
                     return legacyError(404, "API key not found", "KEY_NOT_FOUND");
                 }
-                return legacySuccess(maskKey(updated));
+                const groupMap = await loadGroupMap(env.DB, [updated.groupId]);
+                return legacySuccess(formatApiKey(updated, groupMap));
             }
+            return routerError(405, "method_not_allowed", `${path} requires PUT`, { allow: "PUT" });
         }
 
-        if (adminUserKeysMatch !== null && isAdmin) {
+        if (adminUserKeysMatch !== null) {
+            if (!isAdmin) return middlewareAuthError(403, "FORBIDDEN", "Admin access required");
             const targetUserId = Number(adminUserKeysMatch[1]);
             if (request.method === "GET") {
                 const page = parseOptionalInt(url, "page") ?? 1;
                 const pageSize = parseOptionalInt(url, "page_size") ?? 20;
                 const result = await repository.list({ userId: targetUserId, page, pageSize });
+                const groupMap = await loadGroupMap(env.DB, result.items.map((item) => item.groupId));
                 return legacySuccess({
-                    items: result.items.map(maskKey),
+                    items: result.items.map((item) => formatApiKey(item, groupMap)),
                     total: result.total,
                     page,
                     page_size: pageSize
                 });
             }
+            return routerError(405, "method_not_allowed", `${path} requires GET`, { allow: "GET" });
         }
 
-        if (path === ADMIN_SEARCH_KEYS_PATH && request.method === "GET" && isAdmin) {
+        if (path === ADMIN_SEARCH_KEYS_PATH) {
+            if (!isAdmin) return middlewareAuthError(403, "FORBIDDEN", "Admin access required");
+            if (request.method !== "GET") {
+                return routerError(405, "method_not_allowed", `${path} requires GET`, { allow: "GET" });
+            }
             const query = parseQueryString(url, "q") ?? "";
             const userId = parseOptionalInt(url, "user_id");
             if (query.length < 2) {
                 return legacyError(400, "Search query must be at least 2 characters", "QUERY_TOO_SHORT");
             }
-            const repository = new D1ApiKeyRepository(env.DB);
-            let results: { id: number; name: string; userId: number }[];
-            if (userId !== undefined) {
-                results = await repository.searchByUserId(userId, query);
-            } else {
-                results = [];
-            }
+            const results = userId !== undefined
+                ? await repository.searchByUserId(userId, query)
+                : await repository.searchAll(query);
             return legacySuccess(results.map((result) => ({
                 id: result.id,
                 name: result.name,
-                user_id: result.userId,
+                user_id: result.userId
             })));
         }
 
@@ -333,13 +394,4 @@ export async function routeStagedApiKeys(
         }
         return legacyInternalError(error instanceof Error ? error.message : "internal server error");
     }
-}
-
-function maskKey(key: ApiKeyRecord): Record<string, unknown> {
-    const fullKey = key.key;
-    const masked = fullKey.length > 8
-        ? `${fullKey.slice(0, 4)}${"*".repeat(Math.min(fullKey.length - 8, 20))}${fullKey.slice(-4)}`
-        : "****";
-    const { key: _, ...rest } = key;
-    return { ...rest, key: masked };
 }

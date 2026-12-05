@@ -59,8 +59,10 @@ test("admin payment plans", async (t) => {
         assert.equal(j.code, 0);
         assert.equal(j.data.name, "Pro Monthly");
         assert.equal(j.data.price, 29.99);
-        assert.equal(j.data.validityDays, 30);
-        assert.equal(j.data.groupId, 1);
+        assert.equal(j.data.validity_days, 30);
+        assert.equal(j.data.group_id, 1);
+        assert.equal(Array.isArray(j.data.features), true);
+        assert.equal(typeof j.data.for_sale, "boolean");
     });
 
     await t.test("POST /admin/payment/plans requires name, price, group_id", async () => {

@@ -143,7 +143,10 @@ test("GET /api/v1/keys returns list of keys", async () => {
     assert.equal(body.code, 0);
     assert.equal(body.data.items.length, 2);
     assert.equal(body.data.total, 2);
-    assert.equal(body.data.items[0].key.includes("****"), true);
+    assert.equal(body.data.items[0].key, "sk-key2-1234567890abcdef");
+    assert.equal(body.data.items[0].quota_used, 0);
+    assert.equal(body.data.items[0].rate_limit_5h, 0);
+    assert.equal("quotaUsed" in body.data.items[0], false);
 });
 
 test("POST /api/v1/keys creates a new key", async () => {
@@ -165,7 +168,32 @@ test("POST /api/v1/keys creates a new key", async () => {
     assert.equal(body.code, 0);
     assert.equal(body.data.name, "My New Key");
     assert.ok(body.data.key.startsWith("sk-"));
+    assert.equal(body.data.key.includes("****"), false);
     assert.equal(body.data.status, "active");
+});
+
+test("POST /api/v1/keys accepts custom_key and expires_in_days", async () => {
+    const db = createDatabase();
+    const userId = await insertUser(db);
+    const token = await createToken(db, "user", userId);
+
+    const request = new Request("https://edge.example/api/v1/keys", {
+        method: "POST",
+        headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json"
+        },
+        body: JSON.stringify({
+            name: "Custom Exp Key",
+            custom_key: "sk-custom-key-9876543210",
+            expires_in_days: 7
+        })
+    });
+    const response = await routeRequest(request, env(db));
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.data.key, "sk-custom-key-9876543210");
+    assert.ok(typeof body.data.expires_at === "string" && body.data.expires_at.length > 0);
 });
 
 test("POST /api/v1/keys rejects duplicate custom key", async () => {
@@ -224,7 +252,7 @@ test("POST /api/v1/keys requires name", async () => {
     assert.equal(body.reason, "name_required");
 });
 
-test("GET /api/v1/keys/:id returns key by ID", async () => {
+test("GET /api/v1/keys/:id returns unmasked snake_case key by ID", async () => {
     const db = createDatabase();
     const userId = await insertUser(db);
     const keyId = await insertApiKey(db, { userId, name: "Specific Key", key: "sk-specific-1234567890" });
@@ -238,7 +266,8 @@ test("GET /api/v1/keys/:id returns key by ID", async () => {
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.data.name, "Specific Key");
-    assert.equal(body.data.key.includes("****"), true);
+    assert.equal(body.data.key, "sk-specific-1234567890");
+    assert.equal(body.data.quota_used, 0);
 });
 
 test("GET /api/v1/keys/:id returns 404 for non-existent key", async () => {
@@ -274,7 +303,7 @@ test("PUT /api/v1/keys/:id updates key name", async () => {
     assert.equal(body.data.name, "New Name");
 });
 
-test("PUT /api/v1/keys/:id updates key status", async () => {
+test("PUT /api/v1/keys/:id updates key status to disabled or inactive", async () => {
     const db = createDatabase();
     const userId = await insertUser(db);
     const keyId = await insertApiKey(db, { userId, name: "Toggle Key", key: "sk-toggle-1234567890" });
@@ -286,12 +315,12 @@ test("PUT /api/v1/keys/:id updates key status", async () => {
             authorization: `Bearer ${token}`,
             "content-type": "application/json"
         },
-        body: JSON.stringify({ status: "disabled" })
+        body: JSON.stringify({ status: "inactive" })
     });
     const response = await routeRequest(request, env(db));
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.equal(body.data.status, "disabled");
+    assert.equal(body.data.status, "inactive");
 });
 
 test("PUT /api/v1/keys/:id rejects invalid status", async () => {
@@ -362,7 +391,7 @@ test("PUT /api/v1/keys/:id resets quota usage", async () => {
     const response = await routeRequest(request, env(db));
     assert.equal(response.status, 200);
     const body = await response.json();
-    assert.equal(body.data.quotaUsed, 0);
+    assert.equal(body.data.quota_used, 0);
 });
 
 test("GET /api/v1/keys supports search filter", async () => {
@@ -419,4 +448,56 @@ test("GET /api/v1/keys supports pagination", async () => {
     assert.equal(body.data.items.length, 2);
     assert.equal(body.data.total, 5);
     assert.equal(body.data.page, 2);
+});
+
+test("GET /api/v1/groups/available returns Group[] array and /groups/rates returns direct map", async () => {
+    const db = createDatabase();
+    const userId = await insertUser(db);
+    const ts = "2026-07-01T00:00:00.000Z";
+    const gPublic = Number((await db.prepare(`INSERT INTO groups (name, description, platform, rate_multiplier, is_exclusive, status, supported_model_scopes, messages_dispatch_model_config, models_list_config, created_at, updated_at) VALUES (?, '', 'openai', 1.0, 0, 'active', '[]', '{}', '[]', ?, ?)`).bind("Public Group", ts, ts).run()).meta.last_row_id);
+    const gExcl = Number((await db.prepare(`INSERT INTO groups (name, description, platform, rate_multiplier, is_exclusive, status, supported_model_scopes, messages_dispatch_model_config, models_list_config, created_at, updated_at) VALUES (?, '', 'anthropic', 1.2, 1, 'active', '[]', '{}', '[]', ?, ?)`).bind("VIP Group", ts, ts).run()).meta.last_row_id);
+    await db.prepare(`INSERT INTO groups (name, description, platform, rate_multiplier, is_exclusive, status, supported_model_scopes, messages_dispatch_model_config, models_list_config, created_at, updated_at) VALUES (?, '', 'anthropic', 2.0, 1, 'active', '[]', '{}', '[]', ?, ?)`).bind("Hidden Exclusive", ts, ts).run();
+    await db.prepare(`INSERT INTO user_allowed_groups (user_id, group_id, created_at) VALUES (?, ?, ?)`).bind(userId, gExcl, ts).run();
+    await db.prepare(`INSERT INTO user_group_rate_multipliers (user_id, group_id, rate_multiplier, created_at, updated_at) VALUES (?, ?, 0.75, ?, ?)`).bind(userId, gPublic, ts, ts).run();
+
+    const token = await createToken(db, "user", userId);
+    const gRes = await routeRequest(new Request("https://edge.example/api/v1/groups/available", { headers: { authorization: `Bearer ${token}` } }), env(db));
+    assert.equal(gRes.status, 200);
+    const gBody = await gRes.json();
+    assert.ok(Array.isArray(gBody.data));
+    assert.equal(gBody.data.length, 2);
+    assert.equal(typeof gBody.data[0].is_exclusive, "boolean");
+
+    const rRes = await routeRequest(new Request("https://edge.example/api/v1/groups/rates", { headers: { authorization: `Bearer ${token}` } }), env(db));
+    assert.equal(rRes.status, 200);
+    const rBody = await rRes.json();
+    assert.equal(rBody.data[String(gPublic)], 0.75);
+});
+
+test("PUT /api/v1/admin/api-keys/:id and GET /api/v1/admin/usage/search-api-keys work for admins", async () => {
+    const db = createDatabase();
+    const adminId = await insertUser(db, { role: "admin", email: "admin@example.com" });
+    const userId = await insertUser(db, { role: "user", email: "owner@example.com", username: "owner" });
+    const ts = "2026-07-01T00:00:00.000Z";
+    const groupId = Number((await db.prepare(`INSERT INTO groups (name, description, platform, rate_multiplier, is_exclusive, status, supported_model_scopes, messages_dispatch_model_config, models_list_config, created_at, updated_at) VALUES (?, '', 'openai', 1.0, 0, 'active', '[]', '{}', '[]', ?, ?)`).bind("Assigned Group", ts, ts).run()).meta.last_row_id);
+    const keyId = await insertApiKey(db, { userId, name: "Searchable Alpha Key", key: "sk-alpha-1234567890" });
+    const adminToken = await createToken(db, "admin", adminId, "admin@example.com");
+
+    const upd = await routeRequest(new Request(`https://edge.example/api/v1/admin/api-keys/${keyId}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ group_id: groupId })
+    }), env(db));
+    assert.equal(upd.status, 200);
+    const updBody = await upd.json();
+    assert.equal(updBody.data.group_id, groupId);
+    assert.equal(updBody.data.group.name, "Assigned Group");
+
+    const search = await routeRequest(new Request("https://edge.example/api/v1/admin/usage/search-api-keys?q=Alpha", {
+        headers: { authorization: `Bearer ${adminToken}` }
+    }), env(db));
+    assert.equal(search.status, 200);
+    const searchBody = await search.json();
+    assert.equal(searchBody.data.length, 1);
+    assert.equal(searchBody.data[0].id, keyId);
 });

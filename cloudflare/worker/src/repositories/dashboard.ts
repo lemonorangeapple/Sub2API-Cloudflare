@@ -529,13 +529,26 @@ export class D1DashboardRepositoryImpl implements D1DashboardRepository {
         if (apiKeyIds.length === 0) return [];
         const { start, end } = this.parsePeriod(period);
         const placeholders = apiKeyIds.map(() => "?").join(",");
+        const bucketExpr = period === "today" || period === "24h" || period === "day"
+            ? "strftime('%Y-%m-%dT%H:00:00Z', created_at)"
+            : "strftime('%Y-%m-%d', created_at)";
         const rows = await allRows<{
-            api_key_id: number; bucket_start: string; total_requests: number; total_cost: number;
-            input_tokens: number; output_tokens: number; total_duration_ms: number;
+            api_key_id: number; bucket_start: string; total_requests: number; total_cost: number; actual_cost: number;
+            input_tokens: number; output_tokens: number; cache_creation_tokens: number; cache_read_tokens: number; total_duration_ms: number;
         }>(this.#db,
-            `SELECT api_key_id, bucket_start, total_requests, total_cost, input_tokens, output_tokens, total_duration_ms
-             FROM usage_dashboard_hourly
-             WHERE bucket_start >= ? AND bucket_start <= ? AND api_key_id IN (${placeholders})
+            `SELECT api_key_id,
+                    ${bucketExpr} as bucket_start,
+                    COUNT(*) as total_requests,
+                    COALESCE(SUM(total_cost), 0) as total_cost,
+                    COALESCE(SUM(actual_cost), 0) as actual_cost,
+                    COALESCE(SUM(input_tokens), 0) as input_tokens,
+                    COALESCE(SUM(output_tokens), 0) as output_tokens,
+                    COALESCE(SUM(cache_creation_tokens), 0) as cache_creation_tokens,
+                    COALESCE(SUM(cache_read_tokens), 0) as cache_read_tokens,
+                    COALESCE(SUM(duration_ms), 0) as total_duration_ms
+             FROM usage_logs
+             WHERE created_at >= ? AND created_at <= ? AND api_key_id IN (${placeholders})
+             GROUP BY api_key_id, bucket_start
              ORDER BY api_key_id, bucket_start`,
             [start, end, ...apiKeyIds]
         );
@@ -547,10 +560,10 @@ export class D1DashboardRepositoryImpl implements D1DashboardRepository {
                 requests: r.total_requests,
                 inputTokens: r.input_tokens,
                 outputTokens: r.output_tokens,
-                cacheCreationTokens: 0,
-                cacheReadTokens: 0,
+                cacheCreationTokens: r.cache_creation_tokens,
+                cacheReadTokens: r.cache_read_tokens,
                 totalCost: r.total_cost,
-                actualCost: 0,
+                actualCost: r.actual_cost,
                 avgLatencyMs: r.total_requests > 0 ? r.total_duration_ms / r.total_requests : 0,
                 errorRate: 0,
                 activeUsers: 0,
@@ -566,8 +579,17 @@ export class D1DashboardRepositoryImpl implements D1DashboardRepository {
     }
 
     async getUserUsageTrend(startDate: string, endDate: string, granularity: string, limit: number): Promise<UserUsageTrendPoint[]> {
-        const start = new Date(`${startDate}T00:00:00.000Z`).toISOString();
-        const end = new Date(new Date(`${endDate}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000).toISOString();
+        const now = new Date();
+        const defaultEnd = now.toISOString().slice(0, 10);
+        const defaultStart = new Date(now.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+        const parsedStart = startDate ? new Date(`${startDate}T00:00:00.000Z`) : null;
+        const parsedEnd = endDate ? new Date(`${endDate}T00:00:00.000Z`) : null;
+        const start = parsedStart && !Number.isNaN(parsedStart.getTime())
+            ? parsedStart.toISOString()
+            : new Date(`${defaultStart}T00:00:00.000Z`).toISOString();
+        const end = parsedEnd && !Number.isNaN(parsedEnd.getTime())
+            ? new Date(parsedEnd.getTime() + 24 * 60 * 60 * 1000).toISOString()
+            : new Date(new Date(`${defaultEnd}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000).toISOString();
         const bucketExpr = granularity === "hour"
             ? "strftime('%Y-%m-%dT%H:00:00Z', u.created_at)"
             : "strftime('%Y-%m-%d', u.created_at)";

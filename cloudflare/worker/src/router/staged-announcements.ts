@@ -6,6 +6,7 @@ import { AnnouncementError, D1AnnouncementService } from "../services/announceme
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -96,7 +97,7 @@ export async function routeStagedAnnouncements(
             const sortDir = parseQueryString(url, "sort_order") ?? "desc";
 
             const result = await service.list({ page, pageSize, status, search, sortBy, sortDir });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess({ items: result.items.map((item) => toSnakeCase(item)), total: result.total, page, page_size: pageSize });
         }
 
         if (path === ANNOUNCEMENTS_PATH && request.method === "POST") {
@@ -115,7 +116,7 @@ export async function routeStagedAnnouncements(
                 ends_at: body.ends_at as string | null | undefined,
                 created_by: auth.userId
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         if (readStatusMatch !== null && request.method === "GET") {
@@ -126,7 +127,7 @@ export async function routeStagedAnnouncements(
 
             const result = await service.listReadStatus(id, page, pageSize, search);
             return legacySuccess({
-                items: result.items,
+                items: result.items.map((item) => toSnakeCase(item)),
                 total_readers: result.total,
                 read_count: result.readCount,
                 page,
@@ -137,7 +138,7 @@ export async function routeStagedAnnouncements(
         if (idMatch !== null && request.method === "GET") {
             const id = Number(idMatch[1]);
             const item = await service.getById(id);
-            return legacySuccess(item);
+            return legacySuccess(toSnakeCase(item));
         }
 
         if (idMatch !== null && request.method === "PUT") {
@@ -157,7 +158,7 @@ export async function routeStagedAnnouncements(
                 ends_at: body.ends_at as string | null | undefined,
                 updated_by: auth.userId
             });
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         if (idMatch !== null && request.method === "DELETE") {

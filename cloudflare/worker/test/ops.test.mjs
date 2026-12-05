@@ -235,4 +235,53 @@ test("admin ops", async (t) => {
         const r = await routeRequest(new Request(`${BASE}${P}/concurrency`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
         assert.equal(r.status, 403);
     });
+
+    await t.test("Ops sub-routes are not shadowed by :id matchers", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin");
+        await d.prepare(`INSERT INTO ops_alert_events (rule_id,severity,status,title) VALUES(1,'P1','firing','High Error Rate')`).run();
+        await d.prepare(`INSERT INTO ops_error_logs (error_phase,error_type,status_code,error_message) VALUES('upstream','upstream_error',502,'Bad Gateway')`).run();
+
+        const r1 = await routeRequest(new Request(`${BASE}${P}/alert-events/1/status`, {
+            method: "PUT", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ status: "resolved" })
+        }), env(d));
+        assert.equal(r1.status, 200);
+
+        const r2 = await routeRequest(new Request(`${BASE}${P}/errors/1/resolve`, {
+            method: "PUT", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ resolved: true })
+        }), env(d));
+        assert.equal(r2.status, 200);
+
+        const r3 = await routeRequest(new Request(`${BASE}${P}/request-errors/1/upstream-errors`, {
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        assert.equal(r3.status, 200);
+
+        const r4 = await routeRequest(new Request(`${BASE}${P}/request-errors/1/resolve`, {
+            method: "PUT", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ resolved: true })
+        }), env(d));
+        assert.equal(r4.status, 200);
+
+        const r5 = await routeRequest(new Request(`${BASE}${P}/upstream-errors/1/resolve`, {
+            method: "PUT", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ resolved: false })
+        }), env(d));
+        assert.equal(r5.status, 200);
+
+        const r6 = await routeRequest(new Request(`${BASE}${P}/dashboard/latency-histogram`, {
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        const j6 = await r6.json();
+        assert.equal(r6.status, 200);
+        assert.equal(typeof j6.data.percentiles.p50, "number");
+
+        const r7 = await routeRequest(new Request(`${BASE}${P}/ws/qps`, {
+            headers: { "sec-websocket-protocol": `sub2api-admin, jwt.${tk}` }
+        }), env(d));
+        const j7 = await r7.json();
+        assert.equal(r7.status, 426);
+        assert.equal(j7.error.code, "upgrade_required");
+    });
 });

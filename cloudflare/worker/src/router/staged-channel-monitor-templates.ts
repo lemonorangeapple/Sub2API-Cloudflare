@@ -6,6 +6,7 @@ import { ChannelMonitorTemplateError, D1ChannelMonitorTemplateService } from "..
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -80,7 +81,7 @@ export async function routeStagedChannelMonitorTemplates(
             const provider = url.searchParams.get("provider") ?? undefined;
             const apiMode = url.searchParams.get("api_mode") ?? undefined;
             const items = await svc.list({ provider, apiMode });
-            return legacySuccess({ items });
+            return legacySuccess({ items: toSnakeCase(items) });
         }
 
         // POST /admin/channel-monitor-templates — create
@@ -95,13 +96,13 @@ export async function routeStagedChannelMonitorTemplates(
                 bodyOverrideMode: typeof body.body_override_mode === "string" ? body.body_override_mode : undefined,
                 bodyOverride: typeof body.body_override === "object" ? body.body_override as Record<string, unknown> : undefined,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         // GET /admin/channel-monitor-templates/:id/monitors
         if (monitorsMatch !== null && method === "GET") {
             const items = await svc.listAssociatedMonitors(Number(monitorsMatch[1]));
-            return legacySuccess({ items });
+            return legacySuccess({ items: toSnakeCase(items) });
         }
 
         // POST /admin/channel-monitor-templates/:id/apply
@@ -121,7 +122,7 @@ export async function routeStagedChannelMonitorTemplates(
             // GET /admin/channel-monitor-templates/:id
             if (method === "GET") {
                 const item = await svc.getById(id);
-                return legacySuccess(item);
+                return legacySuccess(toSnakeCase(item));
             }
 
             // PUT /admin/channel-monitor-templates/:id
@@ -135,7 +136,7 @@ export async function routeStagedChannelMonitorTemplates(
                     bodyOverrideMode: typeof body.body_override_mode === "string" ? body.body_override_mode : undefined,
                     bodyOverride: typeof body.body_override === "object" ? body.body_override as Record<string, unknown> : undefined,
                 });
-                return legacySuccess(item);
+                return legacySuccess(toSnakeCase(item));
             }
 
             // DELETE /admin/channel-monitor-templates/:id

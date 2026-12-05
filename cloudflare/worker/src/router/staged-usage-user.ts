@@ -1,11 +1,13 @@
 import { D1AuthSessionRepository } from "../repositories/auth-sessions.ts";
 import { D1AuthUserRepository } from "../repositories/auth-users.ts";
+import { allRows } from "../repositories/d1.ts";
 import { D1UsageUserRepository } from "../repositories/usage-user.ts";
 import { AccessAuthError, AccessAuthService } from "../services/access-auth.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1UsageUserService, UsageUserError } from "../services/usage-user.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -21,6 +23,7 @@ const USAGE_DASHBOARD_STATS_RE = /^\/api\/v1\/usage\/dashboard\/stats\/?$/;
 const USAGE_DASHBOARD_TREND_RE = /^\/api\/v1\/usage\/dashboard\/trend\/?$/;
 const USAGE_DASHBOARD_MODELS_RE = /^\/api\/v1\/usage\/dashboard\/models\/?$/;
 const USAGE_DASHBOARD_SNAPSHOT_V2_RE = /^\/api\/v1\/usage\/dashboard\/snapshot-v2\/?$/;
+const USAGE_DASHBOARD_API_KEYS_USAGE_RE = /^\/api\/v1\/usage\/dashboard\/api-keys-usage\/?$/;
 const USAGE_BY_ID_RE = /^\/api\/v1\/usage\/(\d+)\/?$/;
 const USER_API_KEY_DAILY_USAGE_RE = /^\/api\/v1\/user\/api-keys\/(\d+)\/usage\/daily\/?$/;
 const USER_PLATFORM_QUOTAS_RE = /^\/api\/v1\/user\/platform-quotas\/?$/;
@@ -81,7 +84,8 @@ export async function routeStagedUsageUser(
 
     if (!isUsageUserPath(pathname)) return null;
     if (env.DB === undefined) return middlewareAuthError(503, "database_not_configured", "Configure the Cloudflare D1 DB binding");
-    if (method !== "GET") return null;
+    const isApiKeysUsagePost = USAGE_DASHBOARD_API_KEYS_USAGE_RE.test(pathname) && method === "POST";
+    if (method !== "GET" && !isApiKeysUsagePost) return null;
 
     try {
         const auth = await authenticateUser(request, env, Date.now);
@@ -90,14 +94,48 @@ export async function routeStagedUsageUser(
 
         const userId = auth.userId;
 
+        // POST /api/v1/usage/dashboard/api-keys-usage
+        if (isApiKeysUsagePost) {
+            const body = await request.json().catch(() => ({})) as { api_key_ids?: unknown };
+            const ids = Array.isArray(body.api_key_ids)
+                ? body.api_key_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)
+                : [];
+            const stats: Record<string, { api_key_id: number; today_actual_cost: number; total_actual_cost: number }> = {};
+            if (ids.length > 0) {
+                const todayPrefix = new Date().toISOString().slice(0, 10);
+                const placeholders = ids.map(() => "?").join(",");
+                const rows = await allRows<{ api_key_id: number; total_actual_cost: number; today_actual_cost: number }>(
+                    env.DB,
+                    `SELECT api_key_id,
+                            COALESCE(SUM(actual_cost), 0) AS total_actual_cost,
+                            COALESCE(SUM(CASE WHEN created_at >= ? THEN actual_cost ELSE 0 END), 0) AS today_actual_cost
+                     FROM usage_logs
+                     WHERE user_id = ? AND api_key_id IN (${placeholders})
+                     GROUP BY api_key_id`,
+                    [`${todayPrefix}T00:00:00`, userId, ...ids]
+                );
+                for (const id of ids) {
+                    stats[String(id)] = { api_key_id: id, today_actual_cost: 0, total_actual_cost: 0 };
+                }
+                for (const r of rows) {
+                    stats[String(r.api_key_id)] = {
+                        api_key_id: r.api_key_id,
+                        today_actual_cost: r.today_actual_cost ?? 0,
+                        total_actual_cost: r.total_actual_cost ?? 0,
+                    };
+                }
+            }
+            return legacySuccess({ stats });
+        }
+
         // GET /api/v1/usage/dashboard/snapshot-v2
         if (USAGE_DASHBOARD_SNAPSHOT_V2_RE.test(pathname)) {
             const period = url.searchParams.get("period") ?? "month";
             const { startDate, endDate } = computePeriodRange(period);
             const result = await svc.getSnapshotV2(userId, startDate, endDate);
             return legacySuccess({
-                trend: result.trend,
-                model_stats: result.modelStats,
+                trend: toSnakeCase(result.trend),
+                model_stats: toSnakeCase(result.modelStats),
                 group_stats: [],
             });
         }
@@ -107,7 +145,7 @@ export async function routeStagedUsageUser(
             const period = url.searchParams.get("period") ?? "month";
             const { startDate, endDate } = computePeriodRange(period);
             const models = await svc.getModelStats(userId, startDate, endDate);
-            return legacySuccess({ items: models });
+            return legacySuccess({ items: toSnakeCase(models) });
         }
 
         // GET /api/v1/usage/dashboard/trend
@@ -116,7 +154,7 @@ export async function routeStagedUsageUser(
             const granularity = url.searchParams.get("granularity") ?? (period === "today" ? "hour" : "day");
             const { startDate, endDate } = computePeriodRange(period);
             const trend = await svc.getTrend(userId, startDate, endDate, granularity);
-            return legacySuccess({ items: trend });
+            return legacySuccess({ items: toSnakeCase(trend) });
         }
 
         // GET /api/v1/usage/dashboard/stats
@@ -194,7 +232,7 @@ export async function routeStagedUsageUser(
             const startDate = parseDateParam(url, "start_date");
             const endDate = parseDateParam(url, "end_date");
             const result = await svc.listErrors(userId, page, pageSize, { model, apiKeyId, startDate, endDate });
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize });
+            return legacySuccess({ items: toSnakeCase(result.items), total: result.total, page: result.page, page_size: result.pageSize });
         }
 
         // GET /api/v1/user/api-keys/:id/usage/daily
@@ -203,7 +241,7 @@ export async function routeStagedUsageUser(
             const apiKeyId = Number(apiKeyDailyMatch[1]);
             const days = parseOptionalInt(url, "days") ?? 30;
             const items = await svc.getAPIKeyDailyUsage(userId, apiKeyId, days);
-            return legacySuccess({ items });
+            return legacySuccess({ items: toSnakeCase(items) });
         }
 
         // GET /api/v1/usage/:id

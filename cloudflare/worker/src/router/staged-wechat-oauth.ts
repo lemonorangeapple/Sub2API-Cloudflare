@@ -28,6 +28,7 @@ import {
     resolvePaymentResumeKeys
 } from "../services/wechat-payment-oauth.ts";
 import type { D1Database } from "../types/d1.ts";
+import { buildClearCookie, buildSetCookie, type CookieEnv } from "../utils/cookies.ts";
 import { ROUTER_RESPONSE_HEADER, legacyError, routerError } from "./responses.ts";
 import {
     STAGED_PENDING_OAUTH_SETTING_KEYS,
@@ -161,13 +162,14 @@ async function paymentStart(
         scope
     });
     const response = redirectResponse(buildWeChatAuthorizeUrl(config, started.state));
-    appendCookie(response, "wechat_payment_oauth_state", started.state, PAYMENT_COOKIE_PATH, request);
+    appendCookie(response, "wechat_payment_oauth_state", started.state, PAYMENT_COOKIE_PATH, request, env);
     appendCookie(
         response,
         "wechat_payment_oauth_browser",
         started.browserSessionKey,
         PAYMENT_COOKIE_PATH,
-        request
+        request,
+        env
     );
     return response;
 }
@@ -187,12 +189,12 @@ async function paymentCallback(
     const providerError = url.searchParams.get("error")?.trim()
         || url.searchParams.get("errcode")?.trim() || "";
     if (providerError !== "") {
-        return paymentCallbackError(frontend, providerError, url.searchParams.get("errmsg") ?? "", request);
+        return paymentCallbackError(frontend, providerError, url.searchParams.get("errmsg") ?? "", request, env);
     }
     const code = url.searchParams.get("code")?.trim() ?? "";
     const state = url.searchParams.get("state")?.trim() ?? "";
     if (code === "" || state === "" || readCookie(request, "wechat_payment_oauth_state") !== state) {
-        return paymentCallbackError(frontend, "invalid_state", "invalid oauth state", request);
+        return paymentCallbackError(frontend, "invalid_state", "invalid oauth state", request, env);
     }
     const browser = readCookie(request, "wechat_payment_oauth_browser");
     let stored;
@@ -202,7 +204,7 @@ async function paymentCallback(
             dependencies.opaqueTokenFactory
         ).consume(state, browser);
     } catch (error) {
-        return paymentCallbackError(frontend, "invalid_state", errorMessage(error), request);
+        return paymentCallbackError(frontend, "invalid_state", errorMessage(error), request, env);
     }
     try {
         const callbackUrl = `${url.origin}${STAGED_WECHAT_OAUTH_PATHS.paymentCallback}`;
@@ -236,7 +238,7 @@ async function paymentCallback(
             wechat_resume_token: resumeToken,
             redirect: stored.redirectTo
         }).toString();
-        return clearPaymentCookies(redirectResponse(redirect.toString()), request);
+        return clearPaymentCookies(redirectResponse(redirect.toString()), request, env);
     } catch (error) {
         return paymentCallbackError(
             frontend,
@@ -244,7 +246,8 @@ async function paymentCallback(
                 ? error.code
                 : "token_exchange_failed",
             errorMessage(error),
-            request
+            request,
+            env
         );
     }
 }
@@ -278,10 +281,10 @@ async function start(
         promoCode: boundedText(url.searchParams.get("promo_code"), 128)
     });
     const response = redirectResponse(started.authorizeUrl);
-    appendCookie(response, "wechat_oauth_state", started.state, PROVIDER_COOKIE_PATH, request);
-    appendCookie(response, "oauth_pending_browser_session", started.browserSessionKey, OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "oauth_bind_access_token", OAUTH_COOKIE_PATH, request);
+    appendCookie(response, "wechat_oauth_state", started.state, PROVIDER_COOKIE_PATH, request, env);
+    appendCookie(response, "oauth_pending_browser_session", started.browserSessionKey, OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_bind_access_token", OAUTH_COOKIE_PATH, request, env);
     return response;
 }
 
@@ -297,12 +300,12 @@ async function callback(
     const providerError = url.searchParams.get("error")?.trim()
         || url.searchParams.get("errcode")?.trim() || "";
     if (providerError !== "") {
-        return callbackError(frontendFallback, providerError, url.searchParams.get("errmsg") ?? "", request);
+        return callbackError(frontendFallback, providerError, url.searchParams.get("errmsg") ?? "", request, env);
     }
     const code = url.searchParams.get("code")?.trim() ?? "";
     const state = url.searchParams.get("state")?.trim() ?? "";
     if (code === "" || state === "" || readCookie(request, "wechat_oauth_state") !== state) {
-        return callbackError(frontendFallback, "invalid_state", "invalid oauth state", request);
+        return callbackError(frontendFallback, "invalid_state", "invalid oauth state", request, env);
     }
     const browserSessionKey = readCookie(request, "oauth_pending_browser_session");
     let stored;
@@ -312,10 +315,10 @@ async function callback(
             dependencies.opaqueTokenFactory
         ).consume(state, browserSessionKey);
     } catch (error) {
-        return callbackError(frontendFallback, "invalid_state", errorMessage(error), request);
+        return callbackError(frontendFallback, "invalid_state", errorMessage(error), request, env);
     }
     if (browserSessionKey !== stored.browserSessionKey) {
-        return callbackError(frontendFallback, "missing_browser_session", "missing oauth browser session", request);
+        return callbackError(frontendFallback, "missing_browser_session", "missing oauth browser session", request, env);
     }
 
     let config: WeChatOAuthConfig;
@@ -334,7 +337,8 @@ async function callback(
             frontendFallback,
             error instanceof WeChatOAuthError ? error.code : "userinfo_failed",
             errorMessage(error),
-            request
+            request,
+            env
         );
     }
 
@@ -349,17 +353,17 @@ async function callback(
             providerUser.openId
         );
     } catch (error) {
-        return callbackError(frontend, "identity_conflict", errorMessage(error), request);
+        return callbackError(frontend, "identity_conflict", errorMessage(error), request, env);
     }
     if (stored.intent === "bind_current_user" && identityOwner !== null
         && identityOwner.id !== stored.bindUserId) {
-        return callbackError(frontend, "identity_already_bound", "wechat identity is already bound", request);
+        return callbackError(frontend, "identity_already_bound", "wechat identity is already bound", request, env);
     }
     const targetUserId = stored.intent === "bind_current_user"
         ? stored.bindUserId
         : identityOwner?.id ?? null;
     if (stored.intent === "bind_current_user" && targetUserId === null) {
-        return callbackError(frontend, "invalid_state", "invalid oauth bind target", request);
+        return callbackError(frontend, "invalid_state", "invalid oauth bind target", request, env);
     }
     const completion = buildCompletionResponse(
         stored.redirectTo,
@@ -398,9 +402,9 @@ async function callback(
         }
     });
     const response = redirectResponse(frontend);
-    appendCookie(response, "oauth_pending_session", pending.sessionToken, OAUTH_COOKIE_PATH, request);
-    appendCookie(response, "oauth_pending_browser_session", stored.browserSessionKey, OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "wechat_oauth_state", PROVIDER_COOKIE_PATH, request);
+    appendCookie(response, "oauth_pending_session", pending.sessionToken, OAUTH_COOKIE_PATH, request, env);
+    appendCookie(response, "oauth_pending_browser_session", stored.browserSessionKey, OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "wechat_oauth_state", PROVIDER_COOKIE_PATH, request, env);
     return response;
 }
 
@@ -459,29 +463,41 @@ function frontendUrl(settings: Record<string, string>, env: StagedWeChatOAuthEnv
     return new URL(configured, base).toString();
 }
 
-function callbackError(frontend: string, code: string, message: string, request: Request): Response {
+function callbackError(
+    frontend: string,
+    code: string,
+    message: string,
+    request: Request,
+    env?: CookieEnv
+): Response {
     const url = new URL(frontend);
     const fragment = new URLSearchParams({ error: boundedText(code, 128) || "oauth_error" });
     if (message.trim() !== "") fragment.set("error_message", boundedText(message, 512));
     url.hash = fragment.toString();
     const response = redirectResponse(url.toString());
-    clearCookie(response, "wechat_oauth_state", PROVIDER_COOKIE_PATH, request);
-    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request);
-    clearCookie(response, "oauth_pending_browser_session", OAUTH_COOKIE_PATH, request);
+    clearCookie(response, "wechat_oauth_state", PROVIDER_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_pending_session", OAUTH_COOKIE_PATH, request, env);
+    clearCookie(response, "oauth_pending_browser_session", OAUTH_COOKIE_PATH, request, env);
     return response;
 }
 
-function paymentCallbackError(frontend: string, code: string, message: string, request: Request): Response {
+function paymentCallbackError(
+    frontend: string,
+    code: string,
+    message: string,
+    request: Request,
+    env?: CookieEnv
+): Response {
     const url = new URL(frontend);
     const fragment = new URLSearchParams({ error: boundedText(code, 128) || "oauth_error" });
     if (message.trim() !== "") fragment.set("error_description", boundedText(message, 512));
     url.hash = fragment.toString();
-    return clearPaymentCookies(redirectResponse(url.toString()), request);
+    return clearPaymentCookies(redirectResponse(url.toString()), request, env);
 }
 
-function clearPaymentCookies(response: Response, request: Request): Response {
-    clearCookie(response, "wechat_payment_oauth_state", PAYMENT_COOKIE_PATH, request);
-    clearCookie(response, "wechat_payment_oauth_browser", PAYMENT_COOKIE_PATH, request);
+function clearPaymentCookies(response: Response, request: Request, env?: CookieEnv): Response {
+    clearCookie(response, "wechat_payment_oauth_state", PAYMENT_COOKIE_PATH, request, env);
+    clearCookie(response, "wechat_payment_oauth_browser", PAYMENT_COOKIE_PATH, request, env);
     return response;
 }
 
@@ -498,22 +514,26 @@ function redirectResponse(location: string): Response {
     });
 }
 
-function appendCookie(response: Response, name: string, value: string, path: string, request: Request): void {
-    response.headers.append("set-cookie", [
-        `${name}=${encodeURIComponent(value)}`,
-        `Path=${path}`,
-        `Max-Age=${COOKIE_TTL_SECONDS}`,
-        "HttpOnly",
-        "SameSite=Lax",
-        ...(new URL(request.url).protocol === "https:" ? ["Secure"] : [])
-    ].join("; "));
+function appendCookie(
+    response: Response,
+    name: string,
+    value: string,
+    path: string,
+    request: Request,
+    env?: CookieEnv
+): void {
+    response.headers.append("set-cookie", buildSetCookie({
+        name,
+        value,
+        path,
+        maxAgeSeconds: COOKIE_TTL_SECONDS,
+        request,
+        env
+    }));
 }
 
-function clearCookie(response: Response, name: string, path: string, request: Request): void {
-    response.headers.append("set-cookie", [
-        `${name}=`, `Path=${path}`, "Max-Age=0", "HttpOnly", "SameSite=Lax",
-        ...(new URL(request.url).protocol === "https:" ? ["Secure"] : [])
-    ].join("; "));
+function clearCookie(response: Response, name: string, path: string, request: Request, env?: CookieEnv): void {
+    response.headers.append("set-cookie", buildClearCookie({ name, path, request, env }));
 }
 
 function readCookie(request: Request, name: string): string {

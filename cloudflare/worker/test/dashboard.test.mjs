@@ -98,6 +98,21 @@ test("admin dashboard", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.ok(Array.isArray(j.data.trends));
+
+        const nowIso = new Date().toISOString();
+        await d.prepare(`INSERT INTO accounts (created_at,updated_at,name,platform,type,credentials,extra,status,schedulable) VALUES(?,?,?,?,?,?,?,'active',1)`).bind(nowIso, nowIso, "acc", "openai", "manual", "{}", "{}").run();
+        const kRes = await d.prepare(`INSERT INTO api_keys (created_at,updated_at,key,name,status,user_id) VALUES(?,?,?,'k1','active',?)`).bind(nowIso, nowIso, "sk-dash-1", aid).run();
+        const kid = Number(kRes.meta.last_row_id);
+        await d.prepare(`INSERT INTO usage_logs (created_at,request_id,model,user_id,api_key_id,account_id,input_tokens,output_tokens,total_cost,actual_cost,billing_type,stream,duration_ms) VALUES(?,?,?,?,?,?,?,?,?,?,0,0,100)`).bind(nowIso, "req-k1", "gpt-4o", aid, kid, 1, 10, 5, 0.02, 0.02).run();
+        const r2 = await routeRequest(new Request(`${BASE}${P}/api-keys-trend`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ api_key_ids: [kid], period: "week" })
+        }), env(d));
+        const j2 = await r2.json();
+        assert.equal(r2.status, 200);
+        assert.equal(j2.data.trends.length, 1);
+        assert.equal(j2.data.trends[0].api_key_id, kid);
+        assert.equal(j2.data.trends[0].trend[0].requests, 1);
     });
 
     await t.test("GET /dashboard/users-trend returns trends", async () => {
@@ -185,5 +200,27 @@ test("admin dashboard", async (t) => {
         const d = db(); const uid = await insUser(d, "user@test.com", "user"); const tk = await token(d, uid, "user@test.com", "user");
         const r = await routeRequest(new Request(`${BASE}${P}/snapshot-v2`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
         assert.equal(r.status, 403);
+    });
+
+    await t.test("GET /dashboard/api-keys-trend auto-selects top keys", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin");
+        const r = await routeRequest(new Request(`${BASE}${P}/api-keys-trend`, {
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        const j = await r.json();
+        assert.equal(r.status, 200);
+        assert.ok(Array.isArray(j.data.trends));
+    });
+
+    await t.test("GET /dashboard/users-trend defaults missing start/end dates", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin");
+        const r = await routeRequest(new Request(`${BASE}${P}/users-trend`, {
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        const j = await r.json();
+        assert.equal(r.status, 200);
+        assert.ok(Array.isArray(j.data.trend));
+        assert.equal(j.data.start_date !== undefined, true);
+        assert.equal(j.data.end_date !== undefined, true);
     });
 });

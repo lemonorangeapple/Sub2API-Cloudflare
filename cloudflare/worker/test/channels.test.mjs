@@ -68,8 +68,8 @@ test("admin channels", async (t) => {
         assert.equal(j.data.name, "My Channel");
         assert.equal(j.data.description, "A test channel");
         assert.equal(j.data.status, "active");
-        assert.deepEqual(j.data.groupIds, []);
-        assert.deepEqual(j.data.modelPricing, []);
+        assert.deepEqual(j.data.group_ids, []);
+        assert.deepEqual(j.data.model_pricing, []);
     });
 
     await t.test("POST /admin/channels creates with group IDs", async () => {
@@ -81,7 +81,7 @@ test("admin channels", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.deepEqual(j.data.groupIds, [gid]);
+        assert.deepEqual(j.data.group_ids, [gid]);
     });
 
     await t.test("POST /admin/channels creates with model pricing", async () => {
@@ -98,10 +98,10 @@ test("admin channels", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.modelPricing.length, 1);
-        assert.equal(j.data.modelPricing[0].platform, "anthropic");
-        assert.deepEqual(j.data.modelPricing[0].models, ["claude-sonnet-4"]);
-        assert.equal(j.data.modelPricing[0].inputPrice, 0.003);
+        assert.equal(j.data.model_pricing.length, 1);
+        assert.equal(j.data.model_pricing[0].platform, "anthropic");
+        assert.deepEqual(j.data.model_pricing[0].models, ["claude-sonnet-4"]);
+        assert.equal(j.data.model_pricing[0].input_price, 0.003);
     });
 
     await t.test("POST /admin/channels creates with pricing intervals", async () => {
@@ -122,10 +122,10 @@ test("admin channels", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.modelPricing[0].intervals.length, 2);
-        assert.equal(j.data.modelPricing[0].intervals[0].minTokens, 0);
-        assert.equal(j.data.modelPricing[0].intervals[0].maxTokens, 100000);
-        assert.equal(j.data.modelPricing[0].intervals[1].minTokens, 100000);
+        assert.equal(j.data.model_pricing[0].intervals.length, 2);
+        assert.equal(j.data.model_pricing[0].intervals[0].min_tokens, 0);
+        assert.equal(j.data.model_pricing[0].intervals[0].max_tokens, 100000);
+        assert.equal(j.data.model_pricing[0].intervals[1].min_tokens, 100000);
     });
 
     await t.test("POST /admin/channels rejects duplicate name", async () => {
@@ -200,7 +200,7 @@ test("admin channels", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.deepEqual(j.data.groupIds, [gid]);
+        assert.deepEqual(j.data.group_ids, [gid]);
     });
 
     await t.test("PUT /admin/channels/:id replaces model pricing", async () => {
@@ -216,8 +216,8 @@ test("admin channels", async (t) => {
         }), env(d));
         const j = await r.json();
         assert.equal(r.status, 200);
-        assert.equal(j.data.modelPricing.length, 1);
-        assert.equal(j.data.modelPricing[0].platform, "openai");
+        assert.equal(j.data.model_pricing.length, 1);
+        assert.equal(j.data.model_pricing[0].platform, "openai");
     });
 
     await t.test("PUT /admin/channels/:id validates status", async () => {

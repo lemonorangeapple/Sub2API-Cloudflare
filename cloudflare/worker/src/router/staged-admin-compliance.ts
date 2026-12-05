@@ -5,6 +5,7 @@ import { AdminComplianceError, D1AdminComplianceService } from "../services/admi
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -86,7 +87,7 @@ export async function routeStagedAdminCompliance(
         // GET /api/v1/admin/compliance
         if (path === COMPLIANCE_PATH && request.method === "GET") {
             const status = await service.getStatus(auth.userId);
-            return legacySuccess(status);
+            return legacySuccess(toSnakeCase(status));
         }
 
         // POST /api/v1/admin/compliance/accept
@@ -105,7 +106,7 @@ export async function routeStagedAdminCompliance(
                 request.headers.get("x-forwarded-for") ?? request.headers.get("cf-connecting-ip") ?? undefined,
                 request.headers.get("user-agent") ?? undefined
             );
-            return legacySuccess(status);
+            return legacySuccess(toSnakeCase(status));
         }
 
         return routerError(405, "method_not_allowed", "Method not allowed for this compliance route");

@@ -1,11 +1,13 @@
 import { D1AuthSessionRepository } from "../repositories/auth-sessions.ts";
 import { D1AuthUserRepository } from "../repositories/auth-users.ts";
+import { allRows } from "../repositories/d1.ts";
 import { AccessAuthError, AccessAuthService } from "../services/access-auth.ts";
 import { D1DashboardRepositoryImpl } from "../repositories/dashboard.ts";
 import { D1DashboardService } from "../services/dashboard.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -13,21 +15,6 @@ import {
     middlewareAuthError,
     routerError,
 } from "./responses.ts";
-
-function toSnakeCase(obj: Record<string, unknown>): Record<string, unknown> {
-    const result: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(obj)) {
-        const snakeKey = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
-        if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-            result[snakeKey] = toSnakeCase(value as Record<string, unknown>);
-        } else if (Array.isArray(value)) {
-            result[snakeKey] = value.map((v) => typeof v === "object" && v !== null ? toSnakeCase(v as Record<string, unknown>) : v);
-        } else {
-            result[snakeKey] = value;
-        }
-    }
-    return result;
-}
 
 function dashboardTrendPoint(point: {
     bucket: string;
@@ -144,6 +131,9 @@ export async function routeStagedDashboard(
         const repo = new D1DashboardRepositoryImpl(env.DB);
         const svc = new D1DashboardService(repo);
 
+        const nowDate = new Date();
+        const defaultEndDate = nowDate.toISOString().slice(0, 10);
+        const defaultStartDate = new Date(nowDate.getTime() - 6 * 86400000).toISOString().slice(0, 10);
         const period = url.searchParams.get("period") ?? "day";
         const granularity = url.searchParams.get("granularity") ?? "day";
         const startDate = url.searchParams.get("start_date") ?? undefined;
@@ -155,13 +145,13 @@ export async function routeStagedDashboard(
         if (pathname === DASHBOARD_PATHS.snapshotV2 && method === "GET") {
             const response: Record<string, unknown> = {
                 generated_at: new Date().toISOString(),
-                start_date: startDate ?? "",
-                end_date: endDate ?? "",
+                start_date: startDate ?? defaultStartDate,
+                end_date: endDate ?? defaultEndDate,
                 granularity,
             };
             if (includeStats) {
                 const stats = await svc.getStats(period, startDate, endDate);
-                response.stats = { ...toSnakeCase(stats as unknown as Record<string, unknown>), uptime: 0 };
+                response.stats = { ...(toSnakeCase(stats) as Record<string, unknown>), uptime: 0 };
             }
             if (includeTrend) {
                 const trend = await svc.getUsageTrend(period, granularity, startDate, endDate);
@@ -175,44 +165,79 @@ export async function routeStagedDashboard(
         }
 
         if (pathname === DASHBOARD_PATHS.stats && method === "GET") {
-            const stats = await svc.getStats(period);
-            return legacySuccess(toSnakeCase(stats as unknown as Record<string, unknown>));
+            const stats = await svc.getStats(period, startDate, endDate);
+            return legacySuccess(toSnakeCase(stats));
         }
 
         if (pathname === DASHBOARD_PATHS.realtime && method === "GET") {
             const metrics = await svc.getRealtimeMetrics();
-            return legacySuccess(metrics);
+            return legacySuccess(toSnakeCase(metrics));
         }
 
         if (pathname === DASHBOARD_PATHS.trend && method === "GET") {
-            const trend = await svc.getUsageTrend(period, granularity);
-            return legacySuccess({ trend });
+            const trend = await svc.getUsageTrend(period, granularity, startDate, endDate);
+            return legacySuccess({
+                trend: toSnakeCase(trend),
+                start_date: startDate ?? defaultStartDate,
+                end_date: endDate ?? defaultEndDate,
+                granularity,
+            });
         }
 
         if (pathname === DASHBOARD_PATHS.models && method === "GET") {
-            const models = await svc.getModelStats(period);
-            return legacySuccess({ models });
+            const models = await svc.getModelStats(period, startDate, endDate);
+            return legacySuccess({
+                models: toSnakeCase(models),
+                start_date: startDate ?? defaultStartDate,
+                end_date: endDate ?? defaultEndDate,
+            });
         }
 
         if (pathname === DASHBOARD_PATHS.groups && method === "GET") {
-            const groups = await svc.getGroupStats(period);
-            return legacySuccess({ groups });
+            const groups = await svc.getGroupStats(period, startDate, endDate);
+            return legacySuccess({
+                groups: toSnakeCase(groups),
+                start_date: startDate ?? defaultStartDate,
+                end_date: endDate ?? defaultEndDate,
+            });
         }
 
-        if (pathname === DASHBOARD_PATHS.apiKeysTrend && method === "POST") {
-            const body = await request.json() as Record<string, unknown>;
-            const apiKeyIds = Array.isArray(body.api_key_ids) ? body.api_key_ids.map(Number) : [];
-            const trends = await svc.getAPIKeyUsageTrend(apiKeyIds, period);
-            return legacySuccess({ trends });
+        if (pathname === DASHBOARD_PATHS.apiKeysTrend && (method === "POST" || method === "GET")) {
+            let apiKeyIds: number[] = [];
+            if (method === "POST") {
+                const body = await request.json() as Record<string, unknown>;
+                apiKeyIds = Array.isArray(body.api_key_ids) ? body.api_key_ids.map(Number).filter(Number.isInteger) : [];
+            } else {
+                const rawIds = url.searchParams.get("api_key_ids") ?? "";
+                if (rawIds.trim()) {
+                    apiKeyIds = rawIds.split(",").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0);
+                } else {
+                    const limit = parseOptionalInt(url, "limit") ?? 5;
+                    const topRows = await allRows<{ api_key_id: number }>(
+                        env.DB,
+                        `SELECT api_key_id FROM usage_logs WHERE api_key_id IS NOT NULL GROUP BY api_key_id ORDER BY COUNT(*) DESC LIMIT ?`,
+                        [limit]
+                    );
+                    apiKeyIds = topRows.map((r) => r.api_key_id);
+                }
+            }
+            const trends = toSnakeCase(await svc.getAPIKeyUsageTrend(apiKeyIds, period));
+            return legacySuccess({
+                trend: trends,
+                trends,
+                start_date: startDate ?? defaultStartDate,
+                end_date: endDate ?? defaultEndDate,
+                granularity,
+            });
         }
 
         if (pathname === DASHBOARD_PATHS.usersTrend && method === "GET") {
-            const startDate = url.searchParams.get("start_date") ?? "";
-            const endDate = url.searchParams.get("end_date") ?? "";
+            const effStart = startDate && startDate.trim() !== "" ? startDate.trim() : defaultStartDate;
+            const effEnd = endDate && endDate.trim() !== "" ? endDate.trim() : defaultEndDate;
             const granularityParam = url.searchParams.get("granularity") ?? "day";
             const limit = parseOptionalInt(url, "limit") ?? 12;
-            const granularity = granularityParam === "hour" ? "hour" : "day";
-            const trends = await svc.getUserUsageTrend(startDate, endDate, granularity, limit);
+            const resolvedGranularity = granularityParam === "hour" ? "hour" : "day";
+            const trends = await svc.getUserUsageTrend(effStart, effEnd, resolvedGranularity, limit);
             return legacySuccess({
                 trend: trends.map((point) => ({
                     date: point.date,
@@ -224,16 +249,16 @@ export async function routeStagedDashboard(
                     cost: point.cost ?? 0,
                     actual_cost: point.actualCost ?? 0,
                 })),
-                start_date: startDate,
-                end_date: endDate,
-                granularity,
+                start_date: effStart,
+                end_date: effEnd,
+                granularity: resolvedGranularity,
             });
         }
 
         if (pathname === DASHBOARD_PATHS.usersRanking && method === "GET") {
             const rankingLimit = parseOptionalInt(url, "limit") ?? 50;
-            const rankingStartDate = url.searchParams.get("start_date") ?? undefined;
-            const rankingEndDate = url.searchParams.get("end_date") ?? undefined;
+            const rankingStartDate = startDate;
+            const rankingEndDate = endDate;
             const ranking = await svc.getUserSpendingRanking(period, rankingLimit, rankingStartDate, rankingEndDate);
             return legacySuccess({
                 ranking: ranking.map((item) => ({
@@ -254,21 +279,21 @@ export async function routeStagedDashboard(
             const body = await request.json() as Record<string, unknown>;
             const userIds = Array.isArray(body.user_ids) ? body.user_ids.map(Number) : [];
             const usage = await svc.getBatchUsersUsage(userIds, period);
-            return legacySuccess({ usage });
+            return legacySuccess({ usage: toSnakeCase(usage) });
         }
 
         if (pathname === DASHBOARD_PATHS.apiKeysUsage && method === "POST") {
             const body = await request.json() as Record<string, unknown>;
             const apiKeyIds = Array.isArray(body.api_key_ids) ? body.api_key_ids.map(Number) : [];
             const usage = await svc.getBatchAPIKeysUsage(apiKeyIds, period);
-            return legacySuccess({ usage });
+            return legacySuccess({ usage: toSnakeCase(usage) });
         }
 
         if (pathname === DASHBOARD_PATHS.userBreakdown && method === "GET") {
             const userId = parseOptionalInt(url, "user_id");
             if (userId === undefined) return legacyError(400, "user_id is required", "MISSING_USER_ID");
             const breakdown = await svc.getUserBreakdown(userId, period);
-            return legacySuccess(toSnakeCase(breakdown as unknown as Record<string, unknown>));
+            return legacySuccess(toSnakeCase(breakdown));
         }
 
         if (pathname === DASHBOARD_PATHS.backfill && method === "POST") {
@@ -277,7 +302,7 @@ export async function routeStagedDashboard(
             const to = typeof body.to === "string" ? body.to : "";
             if (!from || !to) return legacyError(400, "from and to dates are required", "MISSING_DATES");
             const result = await svc.backfillAggregation(from, to);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         return routerError(405, "method_not_allowed", "Method not allowed for this dashboard route");

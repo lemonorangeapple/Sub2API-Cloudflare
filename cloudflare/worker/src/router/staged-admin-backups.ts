@@ -5,6 +5,7 @@ import { AdminBackupError, D1AdminBackupsService } from "../services/admin-backu
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -86,43 +87,43 @@ export async function routeStagedAdminBackups(
 
         // GET /api/v1/admin/backups/s3-config
         if (pathname === S3_CONFIG_PATH && request.method === "GET") {
-            return legacySuccess(await svc.getS3Config());
+            return legacySuccess(toSnakeCase(await svc.getS3Config()));
         }
 
         // PUT /api/v1/admin/backups/s3-config
         if (pathname === S3_CONFIG_PATH && request.method === "PUT") {
-            return legacySuccess(await svc.updateS3Config(body as Parameters<typeof svc.updateS3Config>[0]));
+            return legacySuccess(toSnakeCase(await svc.updateS3Config(body as Parameters<typeof svc.updateS3Config>[0])));
         }
 
         // POST /api/v1/admin/backups/s3-config/test
         if (pathname === S3_CONFIG_TEST_PATH && request.method === "POST") {
-            return legacySuccess(await svc.testS3Connection());
+            return legacySuccess(toSnakeCase(await svc.testS3Connection()));
         }
 
         // GET /api/v1/admin/backups/schedule
         if (pathname === SCHEDULE_PATH && request.method === "GET") {
-            return legacySuccess(await svc.getSchedule());
+            return legacySuccess(toSnakeCase(await svc.getSchedule()));
         }
 
         // PUT /api/v1/admin/backups/schedule
         if (pathname === SCHEDULE_PATH && request.method === "PUT") {
-            return legacySuccess(await svc.updateSchedule(body as Parameters<typeof svc.updateSchedule>[0]));
+            return legacySuccess(toSnakeCase(await svc.updateSchedule(body as Parameters<typeof svc.updateSchedule>[0])));
         }
 
         // POST /api/v1/admin/backups — create backup
         if (pathname === BACKUPS_BASE && request.method === "POST") {
             const expireDays = typeof body.expire_days === "number" ? body.expire_days : 14;
-            return legacySuccess(await svc.createBackup(expireDays));
+            return legacySuccess(toSnakeCase(await svc.createBackup(expireDays)));
         }
 
         // GET /api/v1/admin/backups — list backups
         if (pathname === BACKUPS_BASE && request.method === "GET") {
-            return legacySuccess(await svc.listBackups());
+            return legacySuccess(toSnakeCase(await svc.listBackups()));
         }
 
         // GET /api/v1/admin/backups/:id
         if (idMatch !== null && request.method === "GET") {
-            return legacySuccess(await svc.getBackup(Number(idMatch[1])));
+            return legacySuccess(toSnakeCase(await svc.getBackup(Number(idMatch[1]))));
         }
 
         // DELETE /api/v1/admin/backups/:id
@@ -133,13 +134,13 @@ export async function routeStagedAdminBackups(
 
         // GET /api/v1/admin/backups/:id/download-url
         if (downloadMatch !== null && request.method === "GET") {
-            return legacySuccess(await svc.getDownloadUrl(Number(downloadMatch[1])));
+            return legacySuccess(toSnakeCase(await svc.getDownloadUrl(Number(downloadMatch[1]))));
         }
 
         // POST /api/v1/admin/backups/:id/restore
         if (restoreMatch !== null && request.method === "POST") {
             const password = typeof body.password === "string" ? body.password : undefined;
-            return legacySuccess(await svc.restoreBackup(Number(restoreMatch[1]), password));
+            return legacySuccess(toSnakeCase(await svc.restoreBackup(Number(restoreMatch[1]), password)));
         }
 
         return routerError(404, "not_found", "Route not found");

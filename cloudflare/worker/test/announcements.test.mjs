@@ -126,7 +126,7 @@ test("POST /api/v1/admin/announcements creates announcement", async () => {
     assert.equal(body.data.title, "Hello");
     assert.equal(body.data.content, "World");
     assert.equal(body.data.status, "active");
-    assert.equal(body.data.notifyMode, "popup");
+    assert.equal(body.data.notify_mode, "popup");
 });
 
 test("POST validates required title", async () => {

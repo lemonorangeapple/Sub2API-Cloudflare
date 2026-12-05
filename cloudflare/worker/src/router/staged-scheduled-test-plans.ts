@@ -6,6 +6,7 @@ import { ScheduledTestError, D1ScheduledTestPlanService } from "../services/sche
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -120,7 +121,7 @@ export async function routeStagedScheduledTestPlans(
                 maxResults: typeof body.max_results === "number" ? body.max_results : undefined,
                 autoRecover: typeof body.auto_recover === "boolean" ? body.auto_recover : undefined,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         // GET /api/v1/admin/scheduled-test-plans/:id/results
@@ -128,14 +129,14 @@ export async function routeStagedScheduledTestPlans(
             const id = Number(resultsMatch[1]);
             const limit = parseOptionalInt(url, "limit") ?? 50;
             const results = await service.listResults(id, limit);
-            return legacySuccess(results);
+            return legacySuccess(toSnakeCase(results));
         }
 
         // GET /api/v1/admin/scheduled-test-plans/:id
         if (planIdMatch !== null && request.method === "GET") {
             const id = Number(planIdMatch[1]);
             const plan = await service.getById(id);
-            return legacySuccess(plan);
+            return legacySuccess(toSnakeCase(plan));
         }
 
         // PUT /api/v1/admin/scheduled-test-plans/:id
@@ -152,7 +153,7 @@ export async function routeStagedScheduledTestPlans(
                 maxResults: typeof body.max_results === "number" ? body.max_results : undefined,
                 autoRecover: typeof body.auto_recover === "boolean" ? body.auto_recover : undefined,
             });
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         // DELETE /api/v1/admin/scheduled-test-plans/:id
@@ -166,7 +167,7 @@ export async function routeStagedScheduledTestPlans(
         if (accountPlansMatch !== null && request.method === "GET") {
             const accountId = Number(accountPlansMatch[1]);
             const plans = await service.listByAccountId(accountId);
-            return legacySuccess(plans);
+            return legacySuccess(toSnakeCase(plans));
         }
 
         return null;

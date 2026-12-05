@@ -30,6 +30,7 @@ import {
 } from "../services/totp.ts";
 import { D1UserManagementService } from "../services/user-management.ts";
 import type { D1Database } from "../types/d1.ts";
+import { buildClearCookie, type CookieEnv } from "../utils/cookies.ts";
 import { legacyError, legacyInternalError, legacySuccess, routerError } from "./responses.ts";
 
 export const STAGED_PENDING_OAUTH_PATHS = {
@@ -115,6 +116,7 @@ export interface StagedPendingOAuthEnv {
     JWT_REFRESH_TOKEN_EXPIRE_DAYS?: string;
     EMAIL_TASK_ENCRYPTION_KEY?: string;
     TOTP_ENCRYPTION_KEY?: string;
+    CORS_ALLOWED_ORIGINS?: string;
 }
 
 export interface StagedPendingOAuthDependencies {
@@ -155,7 +157,7 @@ export async function routeStagedPendingOAuth(
         if (path === STAGED_PENDING_OAUTH_PATHS.exchange) {
             const result = await service.exchange(sessionToken, browserSessionKey, decision, settings);
             const response = legacySuccess(result.payload);
-            return result.finalized ? clearPendingCookies(response, request) : response;
+            return result.finalized ? clearPendingCookies(response, request, env) : response;
         }
 
         if (path === STAGED_PENDING_OAUTH_PATHS.sendVerifyCode) {
@@ -223,7 +225,7 @@ export async function routeStagedPendingOAuth(
                 providerIdentityRegistration ? "provider_identity"
                     : verifiedEmailRegistration ? "verified_provider_email_with_password" : "local_email"
             );
-            return clearPendingCookies(legacySuccess(payload), request);
+            return clearPendingCookies(legacySuccess(payload), request, env);
         }
 
         const payload = await service.bindLogin(
@@ -238,7 +240,7 @@ export async function routeStagedPendingOAuth(
                     : path === STAGED_PENDING_OAUTH_PATHS.wechatBindLogin ? "wechat"
                         : path === STAGED_PENDING_OAUTH_PATHS.dingtalkBindLogin ? "dingtalk" : ""
         );
-        return clearPendingCookies(legacySuccess(payload), request);
+        return clearPendingCookies(legacySuccess(payload), request, env);
     } catch (error) {
         return pendingOAuthFailure(error);
     }
@@ -437,13 +439,9 @@ function requiredCookie(request: Request, name: string): string {
     );
 }
 
-function clearPendingCookies(response: Response, request: Request): Response {
-    const secure = new URL(request.url).protocol === "https:";
+function clearPendingCookies(response: Response, request: Request, env?: CookieEnv): Response {
     for (const name of ["oauth_pending_session", "oauth_pending_browser_session", "oauth_promo_code"]) {
-        response.headers.append("set-cookie", [
-            `${name}=`, `Path=${OAUTH_COOKIE_PATH}`, "Max-Age=0", "HttpOnly", "SameSite=Lax",
-            ...(secure ? ["Secure"] : [])
-        ].join("; "));
+        response.headers.append("set-cookie", buildClearCookie({ name, path: OAUTH_COOKIE_PATH, request, env }));
     }
     return response;
 }

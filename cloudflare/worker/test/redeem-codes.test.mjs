@@ -145,7 +145,7 @@ test("admin redeem codes", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.ok(typeof j.data.totalCodes === "number");
+        assert.ok(typeof j.data.total_codes === "number");
     });
 
     await t.test("POST /admin/redeem-codes/:id/expire expires a code", async () => {

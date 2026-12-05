@@ -8,6 +8,7 @@ import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { BcryptPasswordService } from "../services/password.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -99,13 +100,13 @@ export async function routeStagedAdminUserRoutes(
             };
             const result = await svc.listUsers(filter);
             const pages = Math.max(1, Math.ceil(result.total / filter.pageSize));
-            return legacySuccess({
+            return legacySuccess(toSnakeCase({
                 items: result.items,
                 total: result.total,
                 page: filter.page,
                 page_size: filter.pageSize,
                 pages,
-            });
+            }));
         }
 
         // POST /admin/users/batch-concurrency
@@ -116,7 +117,7 @@ export async function routeStagedAdminUserRoutes(
             const concurrency = typeof body.concurrency === "number" ? body.concurrency : 0;
             const mode = typeof body.mode === "string" ? body.mode : "set";
             const result = await svc.batchConcurrency(userIds, all, concurrency, mode);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // POST /admin/users/:id/platform-quotas/reset
@@ -127,7 +128,7 @@ export async function routeStagedAdminUserRoutes(
             const platform = typeof body.platform === "string" ? body.platform : "";
             const win = typeof body.window === "string" ? body.window : "";
             const quotas = await svc.resetPlatformQuotaWindow(id, platform, win);
-            return legacySuccess({ platform_quotas: quotas });
+            return legacySuccess({ platform_quotas: quotas.map((q) => toSnakeCase(q)) });
         }
 
         // GET/PUT /admin/users/:id/platform-quotas
@@ -136,7 +137,7 @@ export async function routeStagedAdminUserRoutes(
             const id = Number(pqMatch[1]);
             if (method === "GET") {
                 const quotas = await svc.getPlatformQuotas(id);
-                return legacySuccess({ platform_quotas: quotas });
+                return legacySuccess({ platform_quotas: quotas.map((q) => toSnakeCase(q)) });
             }
             if (method === "PUT") {
                 const body = await request.json() as Record<string, unknown>;
@@ -148,7 +149,7 @@ export async function routeStagedAdminUserRoutes(
                     monthlyLimitUsd: typeof q.monthly_limit_usd === "number" ? q.monthly_limit_usd : null,
                 })).filter((q) => q.platform !== "" && q.dailyLimitUsd !== undefined && q.weeklyLimitUsd !== undefined && q.monthlyLimitUsd !== undefined);
                 const result = await svc.updatePlatformQuotas(id, quotas);
-                return legacySuccess({ platform_quotas: result });
+                return legacySuccess({ platform_quotas: result.map((q) => toSnakeCase(q)) });
             }
         }
 
@@ -169,7 +170,7 @@ export async function routeStagedAdminUserRoutes(
             const pageSize = parseOptionalInt(url, "page_size") ?? parseOptionalInt(url, "limit") ?? 20;
             const type = url.searchParams.get("type") ?? undefined;
             const result = await svc.getBalanceHistory(id, page, pageSize, type);
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages, total_recharged: result.totalRecharged });
+            return legacySuccess({ items: result.items.map((item) => toSnakeCase(item)), total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages, total_recharged: result.totalRecharged });
         }
 
         // POST /admin/users/:id/balance
@@ -181,7 +182,7 @@ export async function routeStagedAdminUserRoutes(
             const operation = typeof body.operation === "string" ? body.operation : "add";
             const notes = typeof body.notes === "string" ? body.notes : "";
             const result = await svc.updateBalance(id, balance, operation, notes);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // POST /admin/users — create user
@@ -199,7 +200,7 @@ export async function routeStagedAdminUserRoutes(
                 rpmLimit: typeof body.rpm_limit === "number" ? body.rpm_limit : 0,
                 allowedGroups: Array.isArray(body.allowed_groups) ? body.allowed_groups.map(Number) : [],
             }, passwords);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // POST /admin/users/:id/rpm-status
@@ -207,7 +208,7 @@ export async function routeStagedAdminUserRoutes(
         if (rpmMatch !== null && method === "GET") {
             const id = Number(rpmMatch[1]);
             const result = await svc.getUserRPMStatus(id);
-            return legacySuccess({ user_rpm_used: result.userRpmUsed, user_rpm_limit: result.userRpmLimit, per_group: result.perGroup });
+            return legacySuccess({ user_rpm_used: result.userRpmUsed, user_rpm_limit: result.userRpmLimit, per_group: toSnakeCase(result.perGroup) });
         }
 
         // POST /admin/users/:id/replace-group
@@ -230,7 +231,7 @@ export async function routeStagedAdminUserRoutes(
             const sortBy = url.searchParams.get("sort_by") ?? "created_at";
             const sortOrder = url.searchParams.get("sort_order") ?? "desc";
             const result = await svc.getUserAPIKeys(id, page, pageSize, sortBy, sortOrder);
-            return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize });
+            return legacySuccess({ items: result.items.map((item) => toSnakeCase(item)), total: result.total, page: result.page, page_size: result.pageSize });
         }
 
         // POST /admin/users/:id/auth-identities
@@ -288,7 +289,7 @@ export async function routeStagedAdminUserRoutes(
                 allowedGroups: body.allowed_groups !== undefined ? (Array.isArray(body.allowed_groups) ? body.allowed_groups.map(Number) : []) : undefined,
                 groupRates: typeof body.group_rates === "object" && body.group_rates !== null ? body.group_rates as Record<string, number | null> : undefined,
             }, passwords, auth.userId);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // DELETE /admin/users/:id
@@ -303,7 +304,7 @@ export async function routeStagedAdminUserRoutes(
             const id = Number(idMatch[1]);
             const includeDeleted = url.searchParams.get("include_deleted") === "true";
             const user = await svc.getUserById(id, includeDeleted);
-            return legacySuccess(user);
+            return legacySuccess(toSnakeCase(user));
         }
 
         return null;

@@ -2,6 +2,7 @@ import { D1AuthEmailRepository, EmailCooldownError } from "../repositories/auth-
 import { D1AdminAuthIdentityRepository } from "../repositories/admin-auth-identities.ts";
 import { D1AuthSessionRepository } from "../repositories/auth-sessions.ts";
 import { D1AuthUserRepository } from "../repositories/auth-users.ts";
+import { firstRow } from "../repositories/d1.ts";
 import { D1ExpiringStateRepository } from "../repositories/expiring-state.ts";
 import { D1IdentityBindingRepository } from "../repositories/identity-bindings.ts";
 import { D1CoordinationRepository } from "../repositories/runtime-coordination.ts";
@@ -51,6 +52,8 @@ export const SETUP_INSTALL_PATH = "/setup/install";
 export const STAGED_USER_DOMAIN_PATHS = {
     register: "/api/v1/auth/register",
     sendVerifyCode: "/api/v1/auth/send-verify-code",
+    validatePromoCode: "/api/v1/auth/validate-promo-code",
+    validateInvitationCode: "/api/v1/auth/validate-invitation-code",
     forgotPassword: "/api/v1/auth/forgot-password",
     totpSendCode: "/api/v1/user/totp/send-code",
     sendEmailBindingCode: "/api/v1/user/account-bindings/email/send-code",
@@ -172,6 +175,92 @@ export async function routeStagedUserDomain(
     const passwords = dependencies.passwordHasher ?? new BcryptPasswordService();
 
     try {
+        if (path === STAGED_USER_DOMAIN_PATHS.validatePromoCode) {
+            if (settings.promo_code_enabled === "false") {
+                return legacySuccess({
+                    valid: false,
+                    error_code: "PROMO_CODE_DISABLED",
+                    message: "Promo code feature is disabled"
+                });
+            }
+            const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+            const code = typeof body?.code === "string" ? body.code.trim() : "";
+            if (!code) {
+                return legacySuccess({
+                    valid: false,
+                    error_code: "PROMO_CODE_INVALID",
+                    message: "Promo code is required"
+                });
+            }
+            const promo = await firstRow<{
+                bonus_amount: number;
+                max_uses: number;
+                used_count: number;
+                status: string;
+                expires_at: string | null;
+            }>(
+                env.DB,
+                "SELECT bonus_amount, max_uses, used_count, status, expires_at FROM promo_codes WHERE LOWER(code) = LOWER(?) LIMIT 1",
+                [code]
+            );
+            if (!promo) {
+                return legacySuccess({
+                    valid: false,
+                    error_code: "PROMO_CODE_NOT_FOUND",
+                    message: "Invalid promo code"
+                });
+            }
+            if (promo.status !== "active") {
+                return legacySuccess({
+                    valid: false,
+                    error_code: "PROMO_CODE_DISABLED",
+                    message: "Promo code is inactive"
+                });
+            }
+            const nowIso = new Date(clock()).toISOString();
+            if (promo.expires_at !== null && promo.expires_at <= nowIso) {
+                return legacySuccess({
+                    valid: false,
+                    error_code: "PROMO_CODE_EXPIRED",
+                    message: "Promo code has expired"
+                });
+            }
+            if (promo.max_uses > 0 && promo.used_count >= promo.max_uses) {
+                return legacySuccess({
+                    valid: false,
+                    error_code: "PROMO_CODE_MAX_USED",
+                    message: "Promo code usage limit reached"
+                });
+            }
+            return legacySuccess({
+                valid: true,
+                bonus_amount: promo.bonus_amount
+            });
+        }
+
+        if (path === STAGED_USER_DOMAIN_PATHS.validateInvitationCode) {
+            const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+            const code = typeof body?.code === "string" ? body.code.trim() : "";
+            if (!code) {
+                return legacySuccess({
+                    valid: false,
+                    error_code: "INVALID_INVITATION_CODE"
+                });
+            }
+            const nowIso = new Date(clock()).toISOString();
+            const inv = await firstRow<{ id: number }>(
+                env.DB,
+                `SELECT id FROM redeem_codes
+                 WHERE code = ? AND type = 'invitation' AND status = 'unused'
+                   AND (expires_at IS NULL OR expires_at > ?)
+                 LIMIT 1`,
+                [code, nowIso]
+            );
+            return legacySuccess(
+                inv ? { valid: true } : { valid: false, error_code: "INVALID_INVITATION_CODE" }
+            );
+        }
+
         if (path === STAGED_USER_DOMAIN_PATHS.sendVerifyCode) {
             const limited = await consumeRateLimit(coordination, request, "auth-send-verify-code", 5);
             if (limited !== null) return limited;

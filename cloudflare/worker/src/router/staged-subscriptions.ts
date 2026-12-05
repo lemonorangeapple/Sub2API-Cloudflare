@@ -5,6 +5,7 @@ import { D1SubscriptionService, SubscriptionError } from "../services/subscripti
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -133,7 +134,7 @@ export async function routeStagedSubscriptions(
             const sortBy = parseQueryString(url, "sort_by") ?? "created_at";
             const sortOrder = parseQueryString(url, "sort_order") ?? "desc";
             const result = await service.list({ page, pageSize, userId, groupId, status, platform, sortBy, sortOrder });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess(toSnakeCase({ items: result.items, total: result.total, page, page_size: pageSize }));
         }
 
         // POST /api/v1/admin/subscriptions/assign — assign subscription
@@ -149,7 +150,7 @@ export async function routeStagedSubscriptions(
                 assignedBy: auth.userId,
                 notes: body.notes,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         // POST /api/v1/admin/subscriptions/bulk-assign — bulk assign
@@ -165,21 +166,21 @@ export async function routeStagedSubscriptions(
                 assignedBy: auth.userId,
                 notes: body.notes,
             });
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // GET /api/v1/admin/subscriptions/:id — get by ID
         if (idMatch !== null && request.method === "GET") {
             const id = Number(idMatch[1]);
             const sub = await service.getById(id);
-            return legacySuccess(sub);
+            return legacySuccess(toSnakeCase(sub));
         }
 
         // GET /api/v1/admin/subscriptions/:id/progress — get progress
         if (idProgressMatch !== null && request.method === "GET") {
             const id = Number(idProgressMatch[1]);
             const progress = await service.getProgress(id);
-            return legacySuccess(progress);
+            return legacySuccess(toSnakeCase(progress));
         }
 
         // POST /api/v1/admin/subscriptions/:id/extend — extend/shorten
@@ -190,7 +191,7 @@ export async function routeStagedSubscriptions(
                 return legacyError(400, "days is required", "INVALID_BODY");
             }
             const updated = await service.extend(id, body.days);
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         // POST /api/v1/admin/subscriptions/:id/reset-quota — reset usage
@@ -201,7 +202,7 @@ export async function routeStagedSubscriptions(
                 return legacyError(400, "At least one of daily, weekly, or monthly must be true", "INVALID_BODY");
             }
             const updated = await service.resetQuota(id, !!body.daily, !!body.weekly, !!body.monthly);
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         // POST /api/v1/admin/subscriptions/:id/revoke — revoke
@@ -215,7 +216,7 @@ export async function routeStagedSubscriptions(
         if (idRestoreMatch !== null && request.method === "POST") {
             const id = Number(idRestoreMatch[1]);
             const updated = await service.restore(id);
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         // DELETE /api/v1/admin/subscriptions/:id — revoke (backward compat)
@@ -231,14 +232,14 @@ export async function routeStagedSubscriptions(
             const page = parseOptionalInt(url, "page") ?? 1;
             const pageSize = parseOptionalInt(url, "page_size") ?? 20;
             const result = await service.listByGroup(groupId, page, pageSize);
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess(toSnakeCase({ items: result.items, total: result.total, page, page_size: pageSize }));
         }
 
         // GET /api/v1/admin/users/:id/subscriptions — list by user
         if (userSubsMatch !== null && request.method === "GET") {
             const userId = Number(userSubsMatch[1]);
             const subs = await service.listByUser(userId);
-            return legacySuccess(subs);
+            return legacySuccess(toSnakeCase(subs));
         }
 
         return null;

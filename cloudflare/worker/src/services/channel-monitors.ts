@@ -97,18 +97,23 @@ function normalizeCreateInput(input: {
     };
 }
 
-export interface ChannelMonitorResponse extends ChannelMonitorRecord {
+export interface ChannelMonitorResponse extends Omit<ChannelMonitorRecord, "apiKeyEncrypted"> {
     apiKeyMasked: string;
     primaryStatus: string;
     primaryLatencyMs: number | null;
 }
 
-function toResponse(record: ChannelMonitorRecord): ChannelMonitorResponse {
+function toResponse(
+    record: ChannelMonitorRecord,
+    latestHistory?: ChannelMonitorHistoryRecord | null
+): ChannelMonitorResponse {
+    const { apiKeyEncrypted, ...safe } = record;
     return {
-        ...record,
-        apiKeyMasked: "***",
-        primaryStatus: "",
-        primaryLatencyMs: null,
+        ...safe,
+        lastCheckedAt: latestHistory?.checkedAt ?? safe.lastCheckedAt,
+        apiKeyMasked: maskApiKey(apiKeyEncrypted),
+        primaryStatus: latestHistory?.status ?? "",
+        primaryLatencyMs: latestHistory?.latencyMs ?? null,
     };
 }
 
@@ -121,8 +126,12 @@ export class D1ChannelMonitorService {
 
     async list(opts: ListMonitorsOptions): Promise<{ items: ChannelMonitorResponse[]; total: number }> {
         const result = await this.#repo.list(opts);
+        const items = await Promise.all(result.items.map(async (item) => {
+            const latest = await this.#repo.getLatestHistory(item.id, item.primaryModel);
+            return toResponse(item, latest);
+        }));
         return {
-            items: result.items.map(toResponse),
+            items,
             total: result.total,
         };
     }
@@ -130,7 +139,8 @@ export class D1ChannelMonitorService {
     async getById(id: number): Promise<ChannelMonitorResponse> {
         const monitor = await this.#repo.findById(id);
         if (monitor === null) throw new ChannelMonitorError("CHANNEL_MONITOR_NOT_FOUND", 404, "Channel monitor not found");
-        return toResponse(monitor);
+        const latest = await this.#repo.getLatestHistory(monitor.id, monitor.primaryModel);
+        return toResponse(monitor, latest);
     }
 
     async create(input: {
@@ -214,7 +224,8 @@ export class D1ChannelMonitorService {
         }
 
         const updated = await this.#repo.update(id, updateInput);
-        return toResponse(updated!);
+        const latest = await this.#repo.getLatestHistory(id, updated!.primaryModel);
+        return toResponse(updated!, latest);
     }
 
     async delete(id: number): Promise<void> {

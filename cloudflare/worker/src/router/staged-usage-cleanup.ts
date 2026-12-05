@@ -6,6 +6,7 @@ import { UsageCleanupError, D1UsageCleanupService } from "../services/usage-clea
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { DEFAULT_PRESERVE_MAP_KEYS, toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -172,7 +173,7 @@ export async function routeStagedUsageCleanup(
         if (SEARCH_USERS_RE.test(pathname) && method === "GET") {
             const q = url.searchParams.get("q") ?? "";
             const items = await svc.searchUsers(q);
-            return legacySuccess(items);
+            return legacySuccess(toSnakeCase(items));
         }
 
         // POST /admin/usage/cleanup-tasks/:id/cancel
@@ -180,16 +181,17 @@ export async function routeStagedUsageCleanup(
         if (cancelMatch !== null && method === "POST") {
             const id = Number(cancelMatch[1]);
             const result = await svc.cancelTask(id, auth.userId);
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         // GET/POST /admin/usage/cleanup-tasks
         if (CLEANUP_TASKS_RE.test(pathname)) {
+            const cleanupPreserve = new Set([...DEFAULT_PRESERVE_MAP_KEYS, "filters"]);
             if (method === "GET") {
                 const page = parseOptionalInt(url, "page") ?? 1;
                 const pageSize = parseOptionalInt(url, "page_size") ?? parseOptionalInt(url, "limit") ?? 20;
                 const result = await svc.listTasks(page, pageSize);
-                return legacySuccess({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages });
+                return legacySuccess(toSnakeCase({ items: result.items, total: result.total, page: result.page, page_size: result.pageSize, pages: result.pages }, cleanupPreserve));
             }
             if (method === "POST") {
                 const body = await request.json() as Record<string, unknown>;
@@ -205,7 +207,7 @@ export async function routeStagedUsageCleanup(
                 if (body.stream != null) filters.stream = body.stream;
                 if (body.billing_type != null) filters.billing_type = body.billing_type;
                 const task = await svc.createTask(filters, auth.userId);
-                return legacySuccess(task);
+                return legacySuccess(toSnakeCase(task, cleanupPreserve));
             }
         }
 

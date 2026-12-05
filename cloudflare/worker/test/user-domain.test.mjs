@@ -983,3 +983,49 @@ test("Worker activates all staged user-domain routes as D1-native", async () => 
     assert.equal(forwarded, 0);
     db.close();
 });
+
+test("POST /api/v1/auth/validate-promo-code and /validate-invitation-code validate codes", async () => {
+    const db = createDatabase();
+    const now = new Date().toISOString();
+    await db.prepare(`INSERT INTO promo_codes (code, bonus_amount, max_uses, used_count, status, expires_at, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+        "SAVE10", 10, 5, 0, "active", null, "", now, now
+    ).run();
+    await db.prepare(`INSERT INTO redeem_codes (created_at, code, type, value, status) VALUES (?, ?, 'invitation', 0, 'unused')`).bind(
+        now, "INV-OK-1"
+    ).run();
+
+    const promoOk = await routeRequest(new Request("https://edge.example/api/v1/auth/validate-promo-code", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "save10" })
+    }), env(db));
+    assert.equal(promoOk.status, 200);
+    const promoOkJson = await promoOk.json();
+    assert.equal(promoOkJson.data.valid, true);
+    assert.equal(promoOkJson.data.bonus_amount, 10);
+
+    const promoBad = await routeRequest(new Request("https://edge.example/api/v1/auth/validate-promo-code", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "NOPE" })
+    }), env(db));
+    assert.equal(promoBad.status, 200);
+    assert.equal((await promoBad.json()).data.valid, false);
+
+    const invOk = await routeRequest(new Request("https://edge.example/api/v1/auth/validate-invitation-code", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "INV-OK-1" })
+    }), env(db));
+    assert.equal(invOk.status, 200);
+    assert.equal((await invOk.json()).data.valid, true);
+
+    const invBad = await routeRequest(new Request("https://edge.example/api/v1/auth/validate-invitation-code", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: "INV-NONE" })
+    }), env(db));
+    assert.equal(invBad.status, 200);
+    assert.equal((await invBad.json()).data.valid, false);
+    db.close();
+});

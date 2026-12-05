@@ -312,6 +312,42 @@ export class D1GroupRepository {
         return rows.map(rowToRecord);
     }
 
+    async findByIds(ids: number[]): Promise<GroupRecord[]> {
+        const unique = [...new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0))];
+        if (unique.length === 0) return [];
+        const placeholders = unique.map(() => "?").join(", ");
+        const rows = await allRows<GroupRow>(
+            this.db,
+            `SELECT * FROM groups WHERE id IN (${placeholders}) AND deleted_at IS NULL`,
+            unique
+        );
+        return rows.map(rowToRecord);
+    }
+
+    async listAvailableForUser(userId: number, nowIso: string): Promise<GroupRecord[]> {
+        const rows = await allRows<GroupRow>(
+            this.db,
+            `SELECT DISTINCT g.* FROM groups g
+             WHERE g.deleted_at IS NULL
+               AND g.status = 'active'
+               AND (
+                   g.is_exclusive = 0
+                   OR EXISTS (
+                       SELECT 1 FROM user_allowed_groups uag
+                       WHERE uag.group_id = g.id AND uag.user_id = ?
+                   )
+                   OR EXISTS (
+                       SELECT 1 FROM user_subscriptions us
+                       WHERE us.group_id = g.id AND us.user_id = ? AND us.status = 'active'
+                         AND (us.expires_at IS NULL OR us.expires_at > ?)
+                   )
+               )
+             ORDER BY g.sort_order ASC, g.name ASC`,
+            [userId, userId, nowIso]
+        );
+        return rows.map(rowToRecord);
+    }
+
     async listActiveByPlatform(platform: string): Promise<GroupRecord[]> {
         const rows = await allRows<GroupRow>(this.db, `SELECT * FROM groups WHERE deleted_at IS NULL AND status = 'active' AND platform = ? ORDER BY sort_order ASC`, [platform]);
         return rows.map(rowToRecord);

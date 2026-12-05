@@ -61,6 +61,7 @@ const PUBLIC_SETTING_KEYS = [
     "channel_monitor_enabled",
     "channel_monitor_default_interval_seconds",
     "available_channels_enabled",
+    "service_quota_enabled",
     "affiliate_enabled",
     "risk_control_enabled",
     "allow_user_view_error_requests"
@@ -145,6 +146,7 @@ export interface PublicSettingsPayload {
     channel_monitor_enabled: boolean;
     channel_monitor_default_interval_seconds: number;
     available_channels_enabled: boolean;
+    service_quota_enabled: boolean;
     affiliate_enabled: boolean;
     risk_control_enabled: boolean;
     allow_user_view_error_requests: boolean;
@@ -486,6 +488,7 @@ export class PublicSettingsService {
                 stringValue(values, "channel_monitor_default_interval_seconds")
             ),
             available_channels_enabled: enabled(values, "available_channels_enabled"),
+            service_quota_enabled: enabled(values, "service_quota_enabled"),
             affiliate_enabled: enabled(values, "affiliate_enabled"),
             risk_control_enabled: enabled(values, "risk_control_enabled"),
             allow_user_view_error_requests: enabled(values, "allow_user_view_error_requests")

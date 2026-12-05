@@ -36,10 +36,11 @@ async function insGroup(d, overrides = {}) {
 }
 
 async function insSub(d, overrides = {}) {
+    const futureExpires = new Date(Date.now() + 30 * 86_400_000).toISOString();
     const r = await d.prepare(`INSERT INTO user_subscriptions (user_id, group_id, starts_at, expires_at, status, daily_window_start, weekly_window_start, monthly_window_start, daily_usage_usd, weekly_usage_usd, monthly_usage_usd, assigned_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
         overrides.user_id ?? 1, overrides.group_id ?? 1,
         overrides.starts_at ?? "2026-06-01T00:00:00.000Z",
-        overrides.expires_at ?? "2026-12-01T00:00:00.000Z",
+        overrides.expires_at ?? futureExpires,
         overrides.status ?? "active",
         overrides.daily_window_start ?? "2026-07-01T00:00:00.000Z",
         overrides.weekly_window_start ?? "2026-07-01T00:00:00.000Z",
@@ -89,11 +90,11 @@ test("user-facing subscription routes", async (t) => {
         assert.equal(j.data[0].group_name, "Standard");
     });
 
-    await t.test("GET /subscriptions/progress returns progress", async () => {
+    await t.test("GET /subscriptions/progress and /:id/progress return snake_case progress", async () => {
         const d = db();
         const uid = await insUser(d);
         const gid = await insGroup(d);
-        await insSub(d, { user_id: uid, group_id: gid });
+        const sid = await insSub(d, { user_id: uid, group_id: gid });
         const tk = await token(d, uid, "user@x.com", "user")();
         const r = await routeRequest(new Request(`${BASE}/api/v1/subscriptions/progress`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
         const j = await r.json();
@@ -101,7 +102,14 @@ test("user-facing subscription routes", async (t) => {
         assert.equal(j.code, 0);
         assert.ok(Array.isArray(j.data));
         assert.ok(j.data.length >= 1);
-        assert.equal(typeof j.data[0].expiresInDays, "number");
+        assert.equal(typeof j.data[0].expires_in_days, "number");
+
+        const rById = await routeRequest(new Request(`${BASE}/api/v1/subscriptions/${sid}/progress`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
+        const jById = await rById.json();
+        assert.equal(rById.status, 200);
+        assert.equal(jById.data.id, sid);
+        assert.equal(jById.data.group_name, "Standard");
+        assert.equal(typeof jById.data.expires_in_days, "number");
     });
 
     await t.test("GET /subscriptions/summary returns summary", async () => {
@@ -117,6 +125,7 @@ test("user-facing subscription routes", async (t) => {
         assert.equal(j.data.active_count, 1);
         assert.equal(j.data.total_used_usd, 5);
         assert.equal(j.data.subscriptions.length, 1);
+        assert.equal(typeof j.data.subscriptions[0].days_remaining, "number");
     });
 
     await t.test("unauthenticated requests get 401", async () => {

@@ -2,9 +2,11 @@ import { D1AuthSessionRepository } from "../repositories/auth-sessions.ts";
 import { D1AuthUserRepository } from "../repositories/auth-users.ts";
 import { AccessAuthError, AccessAuthService } from "../services/access-auth.ts";
 import { AccountError, D1AccountService, type CreateAccountInput } from "../services/accounts.ts";
+import { AdminOAuthError, D1AdminOAuthService } from "../services/admin-oauth.ts";
 import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -45,13 +47,19 @@ const ACCOUNTS_SYNC_CRS = "/api/v1/admin/accounts/sync/crs";
 const ACCOUNTS_SYNC_CRS_PREVIEW = "/api/v1/admin/accounts/sync/crs/preview";
 const ACCOUNTS_ANTIGRAVITY_DEFAULT_MAPPING = "/api/v1/admin/accounts/antigravity/default-model-mapping";
 const ACCOUNTS_BATCH_REFRESH_TIER = "/api/v1/admin/accounts/batch-refresh-tier";
-const ACCOUNTS_OAUTH_STUBS = new Set([
-    "/api/v1/admin/accounts/generate-auth-url",
-    "/api/v1/admin/accounts/generate-setup-token-url",
-    "/api/v1/admin/accounts/exchange-code",
-    "/api/v1/admin/accounts/exchange-setup-token-code",
-    "/api/v1/admin/accounts/cookie-auth",
-    "/api/v1/admin/accounts/setup-token-cookie-auth"
+const ACCOUNTS_GENERATE_AUTH_URL = "/api/v1/admin/accounts/generate-auth-url";
+const ACCOUNTS_GENERATE_SETUP_URL = "/api/v1/admin/accounts/generate-setup-token-url";
+const ACCOUNTS_EXCHANGE_CODE = "/api/v1/admin/accounts/exchange-code";
+const ACCOUNTS_EXCHANGE_SETUP_CODE = "/api/v1/admin/accounts/exchange-setup-token-code";
+const ACCOUNTS_COOKIE_AUTH = "/api/v1/admin/accounts/cookie-auth";
+const ACCOUNTS_SETUP_COOKIE_AUTH = "/api/v1/admin/accounts/setup-token-cookie-auth";
+const ACCOUNTS_CLAUDE_OAUTH_PATHS = new Set([
+    ACCOUNTS_GENERATE_AUTH_URL,
+    ACCOUNTS_GENERATE_SETUP_URL,
+    ACCOUNTS_EXCHANGE_CODE,
+    ACCOUNTS_EXCHANGE_SETUP_CODE,
+    ACCOUNTS_COOKIE_AUTH,
+    ACCOUNTS_SETUP_COOKIE_AUTH
 ]);
 const ACCOUNTS_BATCH = "/api/v1/admin/accounts/batch";
 const ACCOUNTS_BATCH_UPDATE_CREDS = "/api/v1/admin/accounts/batch-update-credentials";
@@ -66,6 +74,7 @@ export interface StagedAccountsEnv {
 
 export interface StagedAccountsDependencies {
     clock?: () => number;
+    fetchImplementation?: typeof fetch;
 }
 
 function boundedIntegerEnv(
@@ -163,7 +172,7 @@ export async function routeStagedAccounts(
         path === ACCOUNTS_SYNC_CRS_PREVIEW ||
         path === ACCOUNTS_ANTIGRAVITY_DEFAULT_MAPPING ||
         path === ACCOUNTS_BATCH_REFRESH_TIER ||
-        ACCOUNTS_OAUTH_STUBS.has(path) ||
+        ACCOUNTS_CLAUDE_OAUTH_PATHS.has(path) ||
         path === ACCOUNTS_BATCH ||
         path === ACCOUNTS_BATCH_UPDATE_CREDS ||
         path === ACCOUNTS_IMPORT_CODEX_SESSION ||
@@ -196,6 +205,7 @@ export async function routeStagedAccounts(
         if (auth.role !== "admin") return middlewareAuthError(403, "FORBIDDEN", "Admin access required");
 
         const service = new D1AccountService(env.DB);
+        const oauthService = new D1AdminOAuthService(env.DB);
 
         // GET /api/v1/admin/accounts — list
         if (path === ACCOUNTS_PATH && request.method === "GET") {
@@ -244,10 +254,8 @@ export async function routeStagedAccounts(
             if (!body.field || !["account_uuid", "org_uuid", "intercept_warmup_requests"].includes(body.field)) {
                 return legacyError(400, "field must be one of: account_uuid, org_uuid, intercept_warmup_requests", "INVALID_FIELD");
             }
-            const credentials = JSON.stringify({ [body.field]: body.value });
-            const extra = body.value !== undefined ? JSON.stringify({}) : undefined;
-            const result = await service.batchUpdateCredentials(body.account_ids, credentials, extra);
-            return legacySuccess({ updated: result.updated });
+            const result = await service.batchUpdateCredentials(body.account_ids, body.field, body.value);
+            return legacySuccess(result);
         }
 
         if (path === ACCOUNTS_IMPORT_CODEX_SESSION && request.method === "POST") {
@@ -260,7 +268,7 @@ export async function routeStagedAccounts(
                 return legacyError(400, "platform and group_ids are required", "INVALID_BODY");
             }
             const result = await service.checkMixedChannelRisk({ platform: body.platform, groupIds: body.group_ids, accountId: typeof body.account_id === "number" ? body.account_id : undefined });
-            return legacySuccess(result);
+            return legacySuccess(toSnakeCase(result));
         }
 
         if (path === ACCOUNTS_BULK_UPDATE && request.method === "POST") {
@@ -303,7 +311,7 @@ export async function routeStagedAccounts(
         }
 
         if (path === ACCOUNTS_DATA && request.method === "GET") {
-            const ids = (url.searchParams.get("ids") ?? "").split(",").map((value) => value.trim()).filter((value) => value !== "").map(Number).filter((value) => Number.isInteger(value) && value > 0);
+            const ids = (url.searchParams.get("ids") ?? "").split(",").map((value) => value.trim()).filter((value) => value !== "").map(Number).filter((value) => Number.isInteger(value) && idValid(value));
             const includeProxies = url.searchParams.get("include_proxies") !== "false";
             return legacySuccess(await service.exportData(ids.length > 0 ? ids : undefined, includeProxies));
         }
@@ -329,8 +337,36 @@ export async function routeStagedAccounts(
             return legacySuccess(await service.syncFromCrs(await request.json() as Parameters<typeof service.syncFromCrs>[0]));
         }
 
-        if (ACCOUNTS_OAUTH_STUBS.has(path) && request.method === "POST") {
-            return legacyError(501, "This upstream account operation is not available in serverless mode", "NOT_IMPLEMENTED");
+        // Claude OAuth PKCE & Setup Token & Cookie Auth
+        if (ACCOUNTS_CLAUDE_OAUTH_PATHS.has(path) && request.method === "POST") {
+            let body: Record<string, unknown> = {};
+            try {
+                body = await request.json() as Record<string, unknown>;
+            } catch { /* empty body allowed */ }
+            const proxyId = typeof body.proxy_id === "number" ? body.proxy_id : undefined;
+
+            if (path === ACCOUNTS_GENERATE_AUTH_URL || path === ACCOUNTS_GENERATE_SETUP_URL) {
+                const isSetup = path === ACCOUNTS_GENERATE_SETUP_URL;
+                return legacySuccess(await oauthService.claudeGenerateAuthURL(isSetup, proxyId));
+            }
+            if (path === ACCOUNTS_EXCHANGE_CODE || path === ACCOUNTS_EXCHANGE_SETUP_CODE) {
+                const isSetup = path === ACCOUNTS_EXCHANGE_SETUP_CODE;
+                return legacySuccess(await oauthService.claudeExchangeCode(
+                    String(body.session_id ?? ""),
+                    String(body.code ?? ""),
+                    isSetup,
+                    dependencies.fetchImplementation
+                ));
+            }
+            if (path === ACCOUNTS_COOKIE_AUTH || path === ACCOUNTS_SETUP_COOKIE_AUTH) {
+                const isSetup = path === ACCOUNTS_SETUP_COOKIE_AUTH;
+                const sessionKey = String(body.session_key ?? body.code ?? "");
+                return legacySuccess(await oauthService.claudeCookieAuth(
+                    sessionKey,
+                    isSetup,
+                    dependencies.fetchImplementation
+                ));
+            }
         }
 
         // GET /api/v1/admin/accounts/:id
@@ -362,7 +398,7 @@ export async function routeStagedAccounts(
         if (idGroupsMatch !== null && request.method === "GET") {
             const id = Number(idGroupsMatch[1]);
             const groups = await service.getGroups(id);
-            return legacySuccess(groups);
+            return legacySuccess(toSnakeCase(groups));
         }
 
         // POST /api/v1/admin/accounts/:id/groups — set groups
@@ -435,7 +471,17 @@ export async function routeStagedAccounts(
         }
 
         if (idTestMatch !== null && request.method === "POST") {
-            return legacySuccess(await service.testConnectivity(Number(idTestMatch[1])));
+            const id = Number(idTestMatch[1]);
+            let body: { model_id?: string; prompt?: string; mode?: string } = {};
+            try {
+                body = await request.json() as { model_id?: string; prompt?: string; mode?: string };
+            } catch { /* empty body allowed */ }
+            const wantsSse = (typeof body?.model_id === "string" && body.model_id.trim() !== "")
+                || (request.headers.get("accept") ?? "").includes("text/event-stream");
+            if (wantsSse) {
+                return service.testAccountStream(id, body, dependencies.fetchImplementation);
+            }
+            return legacySuccess(await service.testConnectivity(id));
         }
 
         if (idApplyOAuthMatch !== null && request.method === "POST") {
@@ -492,7 +538,12 @@ export async function routeStagedAccounts(
         return routerError(405, "method_not_allowed", "Method not allowed for this account route");
     } catch (error: unknown) {
         if (error instanceof AccessAuthError) return middlewareAuthError(401, error.code, error.message);
+        if (error instanceof AdminOAuthError) return legacyError(error.status, error.message, error.code);
         if (error instanceof AccountError) return legacyError(error.status, error.message, error.code);
         return legacyInternalError();
     }
+}
+
+function idValid(value: number): boolean {
+    return Number.isInteger(value) && value > 0;
 }

@@ -40,7 +40,7 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, false);
-        assert.equal(typeof j.data.cooldownMinutes, "number");
+        assert.equal(typeof j.data.cooldown_minutes, "number");
     });
 
     await t.test("PUT /admin/settings/overload-cooldown updates and returns", async () => {
@@ -52,7 +52,7 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.cooldownMinutes, 30);
+        assert.equal(j.data.cooldown_minutes, 30);
     });
 
     await t.test("PUT /admin/settings/overload-cooldown clamps values", async () => {
@@ -62,7 +62,7 @@ test("admin settings features", async (t) => {
             body: JSON.stringify({ enabled: true, cooldown_minutes: 500 })
         }), env(d));
         const j = await r.json();
-        assert.equal(j.data.cooldownMinutes, 120);
+        assert.equal(j.data.cooldown_minutes, 120);
     });
 
     // ===== Rate Limit 429 Cooldown =====
@@ -72,7 +72,7 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, false);
-        assert.equal(typeof j.data.cooldownSeconds, "number");
+        assert.equal(typeof j.data.cooldown_seconds, "number");
     });
 
     await t.test("PUT /admin/settings/rate-limit-429-cooldown updates", async () => {
@@ -84,7 +84,7 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.cooldownSeconds, 300);
+        assert.equal(j.data.cooldown_seconds, 300);
     });
 
     // ===== Stream Timeout =====
@@ -107,6 +107,7 @@ test("admin settings features", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, true);
         assert.equal(j.data.action, "error");
+        assert.equal(j.data.temp_unsched_minutes, 20);
     });
 
     await t.test("PUT /admin/settings/stream-timeout invalid action returns 400", async () => {
@@ -125,7 +126,7 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, false);
-        assert.ok(Array.isArray(j.data.apikeySignaturePatterns));
+        assert.ok(Array.isArray(j.data.apikey_signature_patterns));
     });
 
     await t.test("PUT /admin/settings/rectifier updates", async () => {
@@ -137,8 +138,8 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.thinkingSignatureEnabled, true);
-        assert.deepEqual(j.data.apikeySignaturePatterns, ["test-pattern"]);
+        assert.equal(j.data.thinking_signature_enabled, true);
+        assert.deepEqual(j.data.apikey_signature_patterns, ["test-pattern"]);
     });
 
     // ===== Beta Policy =====
@@ -191,7 +192,7 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.exists, true);
-        assert.ok(j.data.maskedKey.includes("..."));
+        assert.ok(j.data.masked_key.includes("..."));
     });
 
     await t.test("DELETE /admin/settings/admin-api-key removes key", async () => {
@@ -218,9 +219,9 @@ test("admin settings features", async (t) => {
         assert.ok(Array.isArray(j.data.providers));
     });
 
-    await t.test("PUT /admin/settings/web-search-emulation updates", async () => {
+    await t.test("PUT /admin/settings/web-search-emulation updates and preserves api_key", async () => {
         const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin");
-        const providers = [{ type: "brave", api_key: "BSA123", quota_limit: 1000 }];
+        const providers = [{ type: "brave", api_key: "BSA123", quota_limit: 1000, quota_used: 42 }];
         const r = await routeRequest(new Request(`${BASE}${P}/web-search-emulation`, {
             method: "PUT", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
             body: JSON.stringify({ enabled: true, providers })
@@ -228,8 +229,31 @@ test("admin settings features", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.data.enabled, true);
-        assert.equal(j.data.providers[0].apiKeyConfigured, true);
+        assert.equal(j.data.providers[0].api_key_configured, true);
         assert.equal(j.data.providers[0].type, "brave");
+        assert.equal(j.data.providers[0].quota_used, 42);
+
+        const resetResp = await routeRequest(new Request(`${BASE}${P}/web-search-emulation/reset-usage`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ provider_type: "brave" })
+        }), env(d));
+        assert.equal(resetResp.status, 200);
+
+        const afterReset = await routeRequest(new Request(`${BASE}${P}/web-search-emulation`, {
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        const afterJson = await afterReset.json();
+        assert.equal(afterJson.data.providers[0].quota_used, 0);
+        assert.equal(afterJson.data.providers[0].api_key_configured, true);
+    });
+
+    await t.test("POST /admin/settings/web-search-emulation/test returns 400 when unconfigured", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin");
+        const r = await routeRequest(new Request(`${BASE}${P}/web-search-emulation/test`, {
+            method: "POST", headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ query: "sub2api" })
+        }), env(d));
+        assert.equal(r.status, 400);
     });
 
     // ===== Auth =====

@@ -5,6 +5,7 @@ import { AuthTokenService } from "../services/auth-tokens.ts";
 import { Hs256JwtSigner, Hs256JwtVerifier } from "../services/jwt.ts";
 import { D1PromoCodeService, PromoCodeError } from "../services/promo-codes.ts";
 import type { D1Database } from "../types/d1.ts";
+import { toSnakeCase } from "../utils/case.ts";
 import {
     legacyError,
     legacyInternalError,
@@ -109,7 +110,7 @@ export async function routeStagedPromoCodes(
             const sortBy = parseQueryString(url, "sort_by") ?? "created_at";
             const sortOrder = parseQueryString(url, "sort_order") ?? "desc";
             const result = await service.list({ page, pageSize, status, search, sortBy, sortOrder });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess(toSnakeCase({ items: result.items, total: result.total, page, page_size: pageSize }));
         }
 
         // POST /api/v1/admin/promo-codes — create
@@ -125,14 +126,14 @@ export async function routeStagedPromoCodes(
                 expiresAt: body.expires_at ?? null,
                 notes: body.notes ?? null,
             });
-            return legacySuccess(created);
+            return legacySuccess(toSnakeCase(created));
         }
 
         // GET /api/v1/admin/promo-codes/:id — get by id
         if (idMatch !== null && request.method === "GET") {
             const id = Number(idMatch[1]);
             const code = await service.getById(id);
-            return legacySuccess(code);
+            return legacySuccess(toSnakeCase(code));
         }
 
         // PUT /api/v1/admin/promo-codes/:id — update
@@ -150,7 +151,7 @@ export async function routeStagedPromoCodes(
                 expiresAt: body.expires_at,
                 notes: body.notes,
             });
-            return legacySuccess(updated);
+            return legacySuccess(toSnakeCase(updated));
         }
 
         // DELETE /api/v1/admin/promo-codes/:id — delete
@@ -166,7 +167,7 @@ export async function routeStagedPromoCodes(
             const page = parseOptionalInt(url, "page") ?? 1;
             const pageSize = parseOptionalInt(url, "page_size") ?? 20;
             const result = await service.listUsages(id, { page, pageSize });
-            return legacySuccess({ items: result.items, total: result.total, page, page_size: pageSize });
+            return legacySuccess(toSnakeCase({ items: result.items, total: result.total, page, page_size: pageSize }));
         }
 
         return null;

@@ -14,10 +14,11 @@ export class ApiKeyError extends Error {
 
 const STATUS_ACTIVE = "active";
 const STATUS_DISABLED = "disabled";
+const STATUS_INACTIVE = "inactive";
 const STATUS_QUOTA_EXHAUSTED = "quota_exhausted";
 const STATUS_EXPIRED = "expired";
 
-const VALID_STATUSES = new Set([STATUS_ACTIVE, STATUS_DISABLED]);
+const VALID_STATUSES = new Set([STATUS_ACTIVE, STATUS_DISABLED, STATUS_INACTIVE]);
 const KEY_PATTERN = /^[a-zA-Z0-9_-]+$/u;
 const MIN_KEY_LENGTH = 16;
 const MAX_KEY_LENGTH = 128;

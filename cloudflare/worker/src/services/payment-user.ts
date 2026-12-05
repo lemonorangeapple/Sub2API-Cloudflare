@@ -60,7 +60,9 @@ interface GroupInfo {
     modelScopes: string;
 }
 
-interface PlanWithGroup extends SubscriptionPlanRecord {
+interface PlanWithGroup extends Omit<SubscriptionPlanRecord, "features" | "forSale"> {
+    features: string[];
+    forSale: boolean;
     groupPlatform: string;
     groupName: string;
     rateMultiplier: number;
@@ -72,15 +74,20 @@ interface PlanWithGroup extends SubscriptionPlanRecord {
     weeklyLimitUsd: number | null;
     monthlyLimitUsd: number | null;
     modelScopes: string;
+    supportedModelScopes: string[];
 }
 
 interface MethodLimits {
     paymentType: string;
     currency: string;
+    displayName: string;
     feeRate: number;
     dailyLimit: number;
+    dailyUsed: number;
+    dailyRemaining: number;
     singleMin: number;
     singleMax: number;
+    available: boolean;
     enabled: boolean;
 }
 
@@ -195,11 +202,27 @@ export class D1PaymentUserService {
         return map;
     }
 
+    private parseStringList(value: string, newlineFallback = false): string[] {
+        const trimmed = value.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith("[")) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (Array.isArray(parsed)) return parsed.map((v) => String(v).trim()).filter(Boolean);
+            } catch {
+                // fall through
+            }
+        }
+        return trimmed.split(newlineFallback ? "\n" : ",").map((s) => s.trim()).filter(Boolean);
+    }
+
     private enrichPlans(plans: SubscriptionPlanRecord[], groupMap: Map<number, GroupInfo>): PlanWithGroup[] {
         return plans.map(p => {
             const g = groupMap.get(p.groupId);
             return {
                 ...p,
+                features: this.parseStringList(p.features, true),
+                forSale: p.forSale === 1,
                 groupPlatform: g?.platform ?? "",
                 groupName: g?.name ?? "",
                 rateMultiplier: g?.rateMultiplier ?? 1,
@@ -211,6 +234,7 @@ export class D1PaymentUserService {
                 weeklyLimitUsd: g?.weeklyLimitUsd ?? null,
                 monthlyLimitUsd: g?.monthlyLimitUsd ?? null,
                 modelScopes: g?.modelScopes ?? "",
+                supportedModelScopes: this.parseStringList(g?.modelScopes ?? "", false),
             };
         });
     }
@@ -221,6 +245,7 @@ export class D1PaymentUserService {
         const stripeProvider = providers.find(p => p.providerKey === "stripe" && p.enabled === 1);
         return {
             enabled: cfg.enabled,
+            payment_enabled: cfg.enabled,
             min_amount: cfg.minAmount,
             max_amount: cfg.maxAmount,
             daily_limit: cfg.dailyLimit,
@@ -239,8 +264,8 @@ export class D1PaymentUserService {
             cancel_rate_limit_unit: cfg.cancelRateLimitUnit,
             cancel_rate_limit_window_mode: cfg.cancelRateLimitMode,
             stripe_publishable_key: stripeProvider ? this.extractStripePublishableKey(stripeProvider.config) : "",
-            help_text: "",
-            help_image_url: "",
+            help_text: cfg.helpText,
+            help_image_url: cfg.helpImageUrl,
         };
     }
 
@@ -267,12 +292,23 @@ export class D1PaymentUserService {
 
         const pmtTypeMap = new Map<string, PaymentProviderRecord[]>();
         for (const p of enabled) {
-            const types = p.supportedTypes ? p.supportedTypes.split(",").map(s => s.trim()).filter(Boolean) : [p.providerKey];
+            const parsedTypes = p.supportedTypes ? this.parseStringList(p.supportedTypes, false) : [];
+            const types = parsedTypes.length > 0 ? parsedTypes : [p.providerKey];
             for (const t of types) {
                 if (!pmtTypeMap.has(t)) pmtTypeMap.set(t, []);
                 pmtTypeMap.get(t)!.push(p);
             }
         }
+
+        const displayNames: Record<string, string> = {
+            alipay: "Alipay",
+            alipay_direct: "Alipay",
+            wxpay: "WeChat Pay",
+            wxpay_direct: "WeChat Pay",
+            stripe: "Stripe",
+            airwallex: "Airwallex",
+            easypay: "EasyPay",
+        };
 
         const methods: Record<string, MethodLimits> = {};
         let globalMin = Infinity;
@@ -293,8 +329,8 @@ export class D1PaymentUserService {
                 if (smax > singleMax) singleMax = smax;
             }
 
-            const currency = pmtType === "alipay" || pmtType === "wxpay" ? "CNY" : "USD";
-            const feeRate = pmtType === "alipay" ? 0.006 : pmtType === "wxpay" ? 0.006 : 0.02;
+            const currency = pmtType === "alipay" || pmtType === "wxpay" || pmtType === "alipay_direct" || pmtType === "wxpay_direct" ? "CNY" : "USD";
+            const feeRate = pmtType === "alipay" || pmtType === "wxpay" || pmtType === "alipay_direct" || pmtType === "wxpay_direct" ? 0.006 : 0.02;
 
             if (singleMin < globalMin) globalMin = singleMin;
             if (singleMax > globalMax) globalMax = singleMax;
@@ -302,10 +338,14 @@ export class D1PaymentUserService {
             methods[pmtType] = {
                 paymentType: pmtType,
                 currency,
+                displayName: displayNames[pmtType] ?? pmtType,
                 feeRate,
                 dailyLimit,
+                dailyUsed: 0,
+                dailyRemaining: dailyLimit,
                 singleMin: singleMin === Infinity ? cfg.minAmount : singleMin,
                 singleMax: singleMax === 0 ? cfg.maxAmount : singleMax,
+                available: true,
                 enabled: true,
             };
         }
@@ -325,7 +365,7 @@ export class D1PaymentUserService {
 
         const checkoutPlans: CheckoutPlan[] = plans.map(p => ({
             ...p,
-            featuresList: p.features ? p.features.split("\n").map(s => s.trim()).filter(Boolean) : [],
+            featuresList: p.features,
         }));
 
         return {
@@ -337,8 +377,8 @@ export class D1PaymentUserService {
             balanceRechargeMultiplier: cfg.balanceRechargeMultiplier,
             subscriptionUsdToCnyRate: cfg.subscriptionUsdToCnyRate,
             rechargeFeeRate: cfg.rechargeFeeRate,
-            helpText: "",
-            helpImageUrl: "",
+            helpText: cfg.helpText,
+            helpImageUrl: cfg.helpImageUrl,
             stripePublishableKey: stripeProvider ? this.extractStripePublishableKey(stripeProvider.config) : "",
             alipayForceQrcode: cfg.alipayForceQrcode,
         };
@@ -357,7 +397,7 @@ export class D1PaymentUserService {
         const providers = await this.providerRepo.list();
         const enabledProviders = providers.filter(p =>
             p.enabled === 1 &&
-            (p.supportedTypes.includes(input.paymentType) || p.providerKey === input.paymentType)
+            (this.parseStringList(p.supportedTypes, false).includes(input.paymentType) || p.providerKey === input.paymentType)
         );
         if (enabledProviders.length === 0) throw errBadRequest("No enabled payment provider for this payment type");
 
@@ -369,13 +409,17 @@ export class D1PaymentUserService {
             throw errBadRequest("Amount out of allowed range");
         }
 
+        let subscriptionGroupId: number | null = null;
+        let subscriptionDays: number | null = null;
         if (input.orderType === "subscription") {
             if (!input.planId) throw errBadRequest("Plan ID required for subscription orders");
             const plan = await this.planRepo.getById(input.planId);
             if (!plan || plan.forSale !== 1) throw errBadRequest("Plan not available");
+            subscriptionGroupId = plan.groupId;
+            subscriptionDays = plan.validityDays;
         }
 
-        const feeRate = input.paymentType === "alipay" || input.paymentType === "wxpay" ? 0.006 : 0.02;
+        const feeRate = input.paymentType === "alipay" || input.paymentType === "wxpay" || input.paymentType === "alipay_direct" || input.paymentType === "wxpay_direct" ? 0.006 : 0.02;
         const payAmount = input.orderType === "subscription"
             ? input.amount * (cfg.subscriptionUsdToCnyRate || 1) * (1 + feeRate)
             : input.amount * (1 + feeRate);
@@ -395,6 +439,8 @@ export class D1PaymentUserService {
             paymentType: input.paymentType,
             orderType: input.orderType,
             planId: input.planId ?? null,
+            subscriptionGroupId,
+            subscriptionDays,
             providerInstanceId: String(provider.id),
             providerKey: provider.providerKey,
             providerSnapshot: JSON.stringify({
@@ -510,6 +556,46 @@ export class D1PaymentUserService {
         return providers
             .filter(p => p.refundEnabled === 1 && p.allowUserRefund === 1)
             .map(p => String(p.id));
+    }
+
+    async verifyPublicOrder(outTradeNo: string): Promise<PaymentOrderRecord> {
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(outTradeNo)) {
+            throw errBadRequest("Invalid out_trade_no format");
+        }
+        const order = await this.orderRepo.getByOutTradeNo(outTradeNo);
+        if (!order) throw errNotFound("Order not found");
+        return order;
+    }
+
+    async resolvePublicOrderByResumeClaims(
+        claims: { pt: string; ot: string; amt?: string; pid?: number },
+        outTradeNo?: string
+    ): Promise<PaymentOrderRecord> {
+        if (outTradeNo) {
+            return this.verifyPublicOrder(outTradeNo);
+        }
+        const where: string[] = ["payment_type IN (?, ?)", "order_type = ?"];
+        const params: D1Value[] = [claims.pt, `${claims.pt}_direct`, claims.ot];
+        if (claims.pid && claims.pid > 0) {
+            where.push("plan_id = ?");
+            params.push(claims.pid);
+        }
+        if (claims.amt) {
+            const parsedAmount = Number(claims.amt);
+            if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
+                where.push("ABS(amount - ?) < 0.01");
+                params.push(parsedAmount);
+            }
+        }
+        const row = await firstRow<{ id: number }>(
+            this.db,
+            `SELECT id FROM payment_orders WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 1`,
+            params
+        );
+        if (!row) throw errNotFound("Order not found");
+        const order = await this.orderRepo.getById(row.id);
+        if (!order) throw errNotFound("Order not found");
+        return order;
     }
 }
 

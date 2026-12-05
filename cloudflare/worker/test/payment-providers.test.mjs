@@ -52,7 +52,7 @@ test("admin payment providers", async (t) => {
         const j = await r.json();
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
-        assert.equal(j.data.providerKey, "easypay");
+        assert.equal(j.data.provider_key, "easypay");
         assert.equal(j.data.name, "EasyPay");
         assert.equal(j.data.enabled, true);
     });
@@ -80,7 +80,7 @@ test("admin payment providers", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.equal(j.data.id, rid);
-        assert.equal(j.data.providerKey, "alipay");
+        assert.equal(j.data.provider_key, "alipay");
     });
 
     await t.test("PUT /admin/payment/providers/:id updates a provider", async () => {
@@ -153,5 +153,38 @@ test("admin payment providers", async (t) => {
         assert.equal(j.data.length, 2);
         assert.equal(j.data[0].name, "B");
         assert.equal(j.data[1].name, "A");
+    });
+
+    await t.test("CRUD /admin/payment/channels works", async () => {
+        const d = db(); const aid = await insAdmin(d); const tk = await token(d, aid, "admin@x.com", "admin")();
+        const listEmpty = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/channels`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
+        assert.equal(listEmpty.status, 200);
+        assert.deepEqual((await listEmpty.json()).data, []);
+
+        const created = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/channels`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ name: "Claude Channel", platform: "anthropic", rate_multiplier: 1.2, models: ["claude-sonnet-4-6"], features: ["fast"], enabled: true })
+        }), env(d));
+        assert.equal(created.status, 200);
+        const cj = await created.json();
+        assert.equal(cj.data.id, 1);
+        assert.equal(cj.data.name, "Claude Channel");
+
+        const updated = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/channels/1`, {
+            method: "PUT",
+            headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ enabled: false, rate_multiplier: 1.5 })
+        }), env(d));
+        assert.equal(updated.status, 200);
+        assert.equal((await updated.json()).data.enabled, false);
+
+        const del = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/channels/1`, {
+            method: "DELETE", headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        assert.equal(del.status, 200);
+
+        const listAfter = await routeRequest(new Request(`${BASE}/api/v1/admin/payment/channels`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
+        assert.deepEqual((await listAfter.json()).data, []);
     });
 });
