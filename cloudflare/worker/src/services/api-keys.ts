@@ -47,6 +47,13 @@ export class D1ApiKeyService {
         this.#repository = repository;
     }
 
+    async #assertGroupAvailable(userId: number, groupId: number): Promise<void> {
+        const available = await this.#repository.isGroupAvailableForUser(userId, groupId, new Date().toISOString());
+        if (!available) {
+            throw new ApiKeyError("group_not_allowed", 403, "You are not allowed to use this group");
+        }
+    }
+
     async listKeys(options: ListApiKeysOptions): Promise<{ items: ApiKeyRecord[]; total: number }> {
         return this.#repository.list(options);
     }
@@ -128,6 +135,10 @@ export class D1ApiKeyService {
             }
         }
 
+        if (input.group_id !== undefined && input.group_id !== null) {
+            await this.#assertGroupAvailable(userId, input.group_id);
+        }
+
         const createInput: CreateApiKeyInput = {
             key: keyValue,
             name,
@@ -191,6 +202,10 @@ export class D1ApiKeyService {
                     throw new ApiKeyError("invalid_ip_pattern", 400, `Invalid IP pattern: ${pattern}`);
                 }
             }
+        }
+
+        if (input.group_id !== undefined && input.group_id !== null) {
+            await this.#assertGroupAvailable(userId, input.group_id);
         }
 
         const updateInput: UpdateApiKeyInput = {

@@ -9,7 +9,9 @@ crons = ["* * * * *"]
 
 [vars]
 EMAIL_TASK_BATCH_SIZE = "10"
-# 建议在生产环境替换为实际前端域名（多个来源用逗号分隔），例如 "https://app.example.com"
+# 生产环境必须替换为实际前端域名（多个来源用逗号分隔），例如 "https://app.example.com"。
+# "*" 会对任意来源回显 Origin 并允许携带凭据，OAuth 流程的 Cookie 也会以 SameSite=None 下发，
+# 任何第三方网站都能以用户身份发起带 Cookie 的跨域请求并读取响应。"*" 仅适用于本地开发。
 CORS_ALLOWED_ORIGINS = "*"
 
 # Required secrets. Configure them with:

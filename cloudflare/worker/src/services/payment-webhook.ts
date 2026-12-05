@@ -80,6 +80,9 @@ export class D1PaymentWebhookService {
             if (order.status === "PENDING") await this.#orders.updateStatus(order.id, "FAILED", { failed_reason: "Airwallex payment cancelled", failed_at: new Date().toISOString() });
             return { received: true };
         }
+        const configuredCurrency = (stringValue(config.currency) || "CNY").toUpperCase();
+        const eventCurrency = stringValue(object?.currency).toUpperCase();
+        if (eventCurrency !== configuredCurrency) throw new PaymentWebhookError(400, "CURRENCY_MISMATCH", "Airwallex currency does not match the provider configuration");
         if (Math.abs(Number(object?.amount) - order.payAmount) > 0.000001) throw new PaymentWebhookError(400, "AMOUNT_MISMATCH", "Airwallex amount does not match the order");
         const paidAt = new Date().toISOString();
         const changed = await this.#orders.markPaidIfPending(order.id, stringValue(object?.id, event.id) || orderId, paidAt);

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { routeRequest } from "../src/index.ts";
+import { D1AffiliateRepository } from "../src/repositories/affiliates.ts";
 import { legacyTokenVersion } from "../src/utils/crypto.ts";
 import { Hs256JwtSigner } from "../src/services/jwt.ts";
 import { SQLiteD1Database } from "./sqlite-d1.mjs";
@@ -90,6 +91,25 @@ test("user-facing affiliate routes", async (t) => {
         assert.equal(r.status, 200);
         assert.equal(j.code, 0);
         assert.equal(j.data.transferred_quota, 50);
+    });
+
+    await t.test("concurrent POST /user/aff/transfer credits the quota only once", async () => {
+        const d = db();
+        const uid = await insUser(d, { balance: 100 });
+        await insAff(d, { user_id: uid, aff_quota: 50 });
+        const tk = await token(d, uid, "user@x.com", "user")();
+        const repo = new D1AffiliateRepository(d);
+        const results = await Promise.all(Array.from({ length: 5 }, () => repo.transferQuotaToBalance(uid)));
+        assert.equal(results.reduce((sum, r) => sum + r.transferred, 0), 50);
+        const r = await routeRequest(new Request(`${BASE}/api/v1/user/aff/transfer`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${tk}` }
+        }), env(d));
+        assert.equal((await r.json()).data.transferred_quota, 0);
+        const user = await d.prepare("SELECT balance FROM users WHERE id = ?").bind(uid).first();
+        assert.equal(user.balance, 150);
+        const aff = await d.prepare("SELECT aff_quota, aff_history_quota FROM user_affiliates WHERE user_id = ?").bind(uid).first();
+        assert.equal(aff.aff_quota, 0);
     });
 
     await t.test("unauthenticated requests get 401", async () => {

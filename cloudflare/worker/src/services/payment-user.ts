@@ -405,24 +405,27 @@ export class D1PaymentUserService {
         const pendingCount = await this.orderRepo.countPendingByUserId(input.userId);
         if (pendingCount >= cfg.maxPendingOrders) throw errBadRequest("Too many pending orders");
 
-        if (input.amount < cfg.minAmount || (cfg.maxAmount > 0 && input.amount > cfg.maxAmount)) {
-            throw errBadRequest("Amount out of allowed range");
-        }
-
         let subscriptionGroupId: number | null = null;
         let subscriptionDays: number | null = null;
+        // The charged base amount. For subscription orders it is always the
+        // server-side plan price; the client-supplied amount is never trusted.
+        let baseAmount = input.amount;
         if (input.orderType === "subscription") {
             if (!input.planId) throw errBadRequest("Plan ID required for subscription orders");
             const plan = await this.planRepo.getById(input.planId);
             if (!plan || plan.forSale !== 1) throw errBadRequest("Plan not available");
+            if (!Number.isFinite(plan.price) || plan.price <= 0) throw errBadRequest("Plan price is not configured");
             subscriptionGroupId = plan.groupId;
             subscriptionDays = plan.validityDays;
+            baseAmount = plan.price;
+        } else if (input.amount < cfg.minAmount || (cfg.maxAmount > 0 && input.amount > cfg.maxAmount)) {
+            throw errBadRequest("Amount out of allowed range");
         }
 
         const feeRate = input.paymentType === "alipay" || input.paymentType === "wxpay" || input.paymentType === "alipay_direct" || input.paymentType === "wxpay_direct" ? 0.006 : 0.02;
         const payAmount = input.orderType === "subscription"
-            ? input.amount * (cfg.subscriptionUsdToCnyRate || 1) * (1 + feeRate)
-            : input.amount * (1 + feeRate);
+            ? baseAmount * (cfg.subscriptionUsdToCnyRate || 1) * (1 + feeRate)
+            : baseAmount * (1 + feeRate);
 
         const outTradeNo = generateOutTradeNo();
         const timeoutMinutes = cfg.orderTimeoutMinutes || 30;
@@ -432,7 +435,7 @@ export class D1PaymentUserService {
             userId: input.userId,
             userEmail: input.userEmail,
             userName: input.userName,
-            amount: input.orderType === "subscription" ? input.amount * (cfg.subscriptionUsdToCnyRate || 1) : input.amount,
+            amount: input.orderType === "subscription" ? baseAmount * (cfg.subscriptionUsdToCnyRate || 1) : baseAmount,
             payAmount: Math.round(payAmount * 100) / 100,
             feeRate,
             outTradeNo,

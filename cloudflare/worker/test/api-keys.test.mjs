@@ -501,3 +501,38 @@ test("PUT /api/v1/admin/api-keys/:id and GET /api/v1/admin/usage/search-api-keys
     assert.equal(searchBody.data.length, 1);
     assert.equal(searchBody.data[0].id, keyId);
 });
+
+test("POST/PUT /api/v1/keys reject groups the user may not use", async () => {
+    const db = createDatabase();
+    const userId = await insertUser(db);
+    const token = await createToken(db, "user", userId);
+    const ts = "2026-07-01T00:00:00.000Z";
+    const insertGroup = async (name, isExclusive, status = "active") => Number((await db.prepare(`INSERT INTO groups (name, description, platform, rate_multiplier, is_exclusive, status, supported_model_scopes, messages_dispatch_model_config, models_list_config, created_at, updated_at) VALUES (?, '', 'openai', 1.0, ?, ?, '[]', '{}', '[]', ?, ?)`).bind(name, isExclusive, status, ts, ts).run()).meta.last_row_id);
+    const publicGroup = await insertGroup("Public", 0);
+    const exclusiveGroup = await insertGroup("VIP", 1);
+    const grantedGroup = await insertGroup("Granted VIP", 1);
+    const disabledGroup = await insertGroup("Disabled", 0, "disabled");
+    await db.prepare(`INSERT INTO user_allowed_groups (user_id, group_id, created_at) VALUES (?, ?, ?)`).bind(userId, grantedGroup, ts).run();
+
+    const create = (groupId) => routeRequest(new Request("https://edge.example/api/v1/keys", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: `key-${groupId}`, group_id: groupId })
+    }), env(db));
+
+    assert.equal((await create(publicGroup)).status, 200);
+    assert.equal((await create(grantedGroup)).status, 200);
+    assert.equal((await create(exclusiveGroup)).status, 403);
+    assert.equal((await create(disabledGroup)).status, 403);
+    assert.equal((await create(999999)).status, 403);
+
+    const keyId = await insertApiKey(db, { userId, name: "Existing", key: "sk-existing-1234567890" });
+    const update = await routeRequest(new Request(`https://edge.example/api/v1/keys/${keyId}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ group_id: exclusiveGroup })
+    }), env(db));
+    assert.equal(update.status, 403);
+    const row = await db.prepare("SELECT group_id FROM api_keys WHERE id = ?").bind(keyId).first();
+    assert.equal(row.group_id, null);
+});

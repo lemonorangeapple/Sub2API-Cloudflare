@@ -62,12 +62,24 @@ test("Stripe webhook rejects invalid signature and amount mismatch", async () =>
 test("Airwallex webhook verifies timestamp HMAC and credits once", async () => {
     const { db, userId } = await fixture("airwallex");
     const timestamp = String(Date.now());
-    const body = JSON.stringify({ name: "payment_intent.succeeded", id: "evt_aw_1", data: { object: { id: "pi_aw_1", amount: 10.2, merchant_order_id: "ORDER_WEBHOOK_1", status: "SUCCEEDED" } } });
+    const body = JSON.stringify({ name: "payment_intent.succeeded", id: "evt_aw_1", data: { object: { id: "pi_aw_1", amount: 10.2, currency: "CNY", merchant_order_id: "ORDER_WEBHOOK_1", status: "SUCCEEDED" } } });
     const signature = createHmac("sha256", secret).update(`${timestamp}${body}`).digest("hex");
     const response = await routeRequest(new Request("https://edge.example/api/v1/payment/webhook/airwallex", { method: "POST", headers: { "x-timestamp": timestamp, "x-signature": signature }, body }), { DB: db });
     assert.equal(response.status, 200);
     const user = await db.prepare("SELECT balance FROM users WHERE id = ?").bind(userId).first();
     assert.equal(user.balance, 10);
+});
+
+test("Airwallex webhook rejects a currency that differs from the provider configuration", async () => {
+    const { db, userId } = await fixture("airwallex");
+    const timestamp = String(Date.now());
+    const body = JSON.stringify({ name: "payment_intent.succeeded", id: "evt_aw_2", data: { object: { id: "pi_aw_2", amount: 10.2, currency: "JPY", merchant_order_id: "ORDER_WEBHOOK_1", status: "SUCCEEDED" } } });
+    const signature = createHmac("sha256", secret).update(`${timestamp}${body}`).digest("hex");
+    const response = await routeRequest(new Request("https://edge.example/api/v1/payment/webhook/airwallex", { method: "POST", headers: { "x-timestamp": timestamp, "x-signature": signature }, body }), { DB: db });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).reason, "CURRENCY_MISMATCH");
+    const user = await db.prepare("SELECT balance FROM users WHERE id = ?").bind(userId).first();
+    assert.equal(user.balance, 0);
 });
 
 test("Stripe webhook fulfills subscription orders by creating active subscription", async () => {

@@ -77,6 +77,13 @@ export async function routeGateway(
         if (batchResp !== null) return batchResp;
     }
 
+    // Only inference endpoints are proxied. Upstream accounts are shared between
+    // tenants, so management/storage endpoints (files, batches, stored responses,
+    // assistants, vector stores, ...) must never be reachable with a user key.
+    if (!isAllowedGatewayEndpoint(request.method, url.pathname)) {
+        return gatewayError(404, "unsupported_endpoint", "This endpoint is not supported by the gateway");
+    }
+
     let rawBodyText: string | null = null;
     let rawBodyBytes: ArrayBuffer | null = null;
     let bodyJson: Record<string, unknown> | null = null;
@@ -390,6 +397,36 @@ function readApiKey(request: Request, url: URL): string {
     return url.searchParams.get("key")?.trim() ?? "";
 }
 
+const GEMINI_ACTIONS = "generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents";
+
+const ALLOWED_GATEWAY_ENDPOINTS: Readonly<Record<string, readonly RegExp[]>> = {
+    GET: [
+        /^\/v1\/models(?:\/[^/:]+)?$/u,
+        /^\/v1beta\/models(?:\/[^/:]+)?$/u,
+        /^\/antigravity\/models$/u,
+        /^\/antigravity\/v1\/models(?:\/[^/:]+)?$/u,
+        /^\/antigravity\/v1beta\/models(?:\/[^/:]+)?$/u,
+    ],
+    POST: [
+        /^(?:\/antigravity)?\/v1\/messages(?:\/count_tokens)?$/u,
+        /^\/v1\/complete$/u,
+        /^(?:\/v1)?\/chat\/completions$/u,
+        /^\/v1\/completions$/u,
+        /^(?:\/v1|\/backend-api\/codex)?\/responses(?:\/compact)?$/u,
+        /^(?:\/v1)?\/embeddings$/u,
+        /^(?:\/v1)?\/images\/(?:generations|edits)$/u,
+        new RegExp(`^(?:/antigravity)?/v1beta/models/[^/:]+:(?:${GEMINI_ACTIONS})$`, "u"),
+        new RegExp(`^/v1/models/[^/:]+:(?:${GEMINI_ACTIONS})$`, "u"),
+        /^\/videos\/generations$/u,
+        /^\/alpha\/search$/u,
+    ],
+};
+
+export function isAllowedGatewayEndpoint(method: string, pathname: string): boolean {
+    const patterns = ALLOWED_GATEWAY_ENDPOINTS[method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase()];
+    return patterns !== undefined && patterns.some((pattern) => pattern.test(pathname));
+}
+
 function inferRequestedModel(pathname: string, bodyJson: Record<string, unknown> | null): string {
     if (bodyJson && typeof bodyJson.model === "string" && bodyJson.model.trim() !== "") {
         return bodyJson.model.trim();
@@ -430,19 +467,28 @@ async function selectCandidateAccounts(
     if (groupId !== null) {
         groupClause = "AND EXISTS (SELECT 1 FROM account_groups ag WHERE ag.account_id = a.id AND ag.group_id = ?)";
         values.push(groupId);
+    } else {
+        // Keys without a group must not reach accounts reserved for exclusive groups.
+        groupClause = `AND NOT EXISTS (
+            SELECT 1 FROM account_groups ag
+            JOIN groups g ON g.id = ag.group_id
+            WHERE ag.account_id = a.id AND g.is_exclusive = 1 AND g.deleted_at IS NULL
+        )`;
     }
     let protocolClause = "";
     if (pathname.startsWith("/v1beta/")) {
         protocolClause = "AND a.platform IN ('gemini', 'antigravity')";
     }
 
-    let rankSql = "0";
+    // A bare integer in ORDER BY is a column index in SQLite, so the rank term
+    // is omitted entirely when there is no platform preference.
+    let rankSql = "";
     if (preferredPlatforms.length > 0) {
         const cases = preferredPlatforms.map((p, idx) => {
             values.push(p);
             return `WHEN LOWER(a.platform) = ? THEN ${idx}`;
         });
-        rankSql = `CASE ${cases.join(" ")} ELSE ${preferredPlatforms.length} END`;
+        rankSql = `CASE ${cases.join(" ")} ELSE ${preferredPlatforms.length} END, `;
     }
 
     return allRows<GatewayAccountRow>(db, `
@@ -457,7 +503,7 @@ async function selectCandidateAccounts(
           AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= ?)
           ${groupClause}
           ${protocolClause}
-        ORDER BY ${rankSql}, a.priority ASC, COALESCE(a.last_used_at, a.created_at) ASC, a.id ASC
+        ORDER BY ${rankSql}a.priority ASC, COALESCE(a.last_used_at, a.created_at) ASC, a.id ASC
         LIMIT 5
     `, values);
 }

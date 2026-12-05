@@ -262,3 +262,84 @@ test("GET /v1/usage returns KeyUsageView raw payload", async () => {
     assert.equal(data.model_stats.length, 1);
     assert.equal(data.daily_usage.length, 1);
 });
+
+test("gateway only proxies inference endpoints to shared upstream accounts", async (t) => {
+    const { db } = await fixture();
+    const originalFetch = globalThis.fetch;
+    let upstreamCalls = 0;
+    globalThis.fetch = async () => {
+        upstreamCalls += 1;
+        return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    t.after(() => { globalThis.fetch = originalFetch; });
+
+    const blocked = [
+        ["GET", "/v1/files"],
+        ["GET", "/v1/files/file-abc/content"],
+        ["DELETE", "/v1/files/file-abc"],
+        ["POST", "/v1/batches"],
+        ["GET", "/v1/batches"],
+        ["GET", "/v1/responses/resp_123"],
+        ["DELETE", "/v1/responses/resp_123"],
+        ["GET", "/v1/assistants"],
+        ["POST", "/v1/vector_stores"],
+        ["GET", "/v1/messages/batches"],
+        ["GET", "/v1/organization/users"],
+        ["GET", "/v1beta/files"],
+    ];
+    for (const [method, path] of blocked) {
+        const response = await routeRequest(new Request(`https://edge.example${path}`, {
+            method,
+            headers: { authorization: "Bearer sk-gateway", "content-type": "application/json" },
+            body: method === "GET" || method === "DELETE" ? undefined : "{}"
+        }), { DB: db });
+        assert.equal(response.status, 404, `${method} ${path} should be rejected`);
+        assert.equal((await response.json()).error.code, "unsupported_endpoint");
+    }
+    assert.equal(upstreamCalls, 0);
+
+    const allowed = await routeRequest(new Request("https://edge.example/v1/models", {
+        headers: { authorization: "Bearer sk-gateway" }
+    }), { DB: db });
+    assert.equal(allowed.status, 200);
+    assert.equal(upstreamCalls, 1);
+});
+
+test("gateway enforces exclusive group access and keeps ungrouped keys off exclusive accounts", async (t) => {
+    const { db, userId } = await fixture();
+    const now = new Date().toISOString();
+    const vip = Number((await db.prepare(`INSERT INTO groups (name, platform, rate_multiplier, is_exclusive, status, supported_model_scopes, messages_dispatch_model_config, models_list_config, created_at, updated_at) VALUES ('VIP', 'openai', 1, 1, 'active', '[]', '{}', '[]', ?, ?)`).bind(now, now).run()).meta.last_row_id);
+    // Reserve the only account for the exclusive group.
+    await db.prepare(`INSERT INTO account_groups (priority, created_at, account_id, group_id) VALUES (50, ?, 1, ?)`).bind(now, vip).run();
+    const originalFetch = globalThis.fetch;
+    let upstreamCalls = 0;
+    globalThis.fetch = async () => {
+        upstreamCalls += 1;
+        return new Response(JSON.stringify({ usage: { prompt_tokens: 1, completion_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const call = () => routeRequest(new Request("https://edge.example/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: "Bearer sk-gateway", "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-4o", messages: [] })
+    }), { DB: db });
+
+    const ungrouped = await call();
+    assert.equal(ungrouped.status, 503);
+    assert.equal((await ungrouped.json()).error.code, "no_available_account");
+
+    await db.prepare("UPDATE api_keys SET group_id = ? WHERE key = 'sk-gateway'").bind(vip).run();
+    const denied = await call();
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error.code, "group_not_allowed");
+    assert.equal(upstreamCalls, 0);
+
+    await db.prepare(`INSERT INTO user_allowed_groups (user_id, group_id, created_at) VALUES (?, ?, ?)`).bind(userId, vip, now).run();
+    const granted = await call();
+    assert.equal(granted.status, 200);
+    assert.equal(upstreamCalls, 1);
+
+    await db.prepare("UPDATE groups SET status = 'disabled' WHERE id = ?").bind(vip).run();
+    const disabled = await call();
+    assert.equal(disabled.status, 403);
+});

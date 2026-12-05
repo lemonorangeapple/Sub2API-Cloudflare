@@ -460,18 +460,12 @@ export class D1UsageUserRepository {
                     e.model, e.requested_model, e.platform, e.error_message, e.error_body,
                     e.upstream_status_code, e.api_key_id, e.group_id, e.stream, e.user_agent,
                     e.client_ip, e.inbound_endpoint, e.deleted_key_owner_user_id
-             FROM ops_error_logs e WHERE e.id = ? LIMIT 1`,
-            [id]
+             FROM ops_error_logs e
+             WHERE e.id = ? AND (e.user_id = ? OR e.deleted_key_owner_user_id = ?)
+             LIMIT 1`,
+            [id, userId, userId]
         );
         if (row === null) return null;
-        const ownedDirectly = row.deleted_key_owner_user_id !== null ? row.deleted_key_owner_user_id === userId : false;
-        const ownedViaUserId = true;
-        if (!ownedViaUserId) {
-            const userRow = await firstRow<{ id: number }>(
-                this.#db, "SELECT id FROM ops_error_logs WHERE id = ? AND user_id = ?", [id, userId]
-            );
-            if (userRow === null && !ownedDirectly) return null;
-        }
         return {
             id: row.id, createdAt: row.created_at, model: row.requested_model ?? row.model ?? "",
             inboundEndpoint: row.inbound_endpoint ?? "", statusCode: row.status_code ?? 0,

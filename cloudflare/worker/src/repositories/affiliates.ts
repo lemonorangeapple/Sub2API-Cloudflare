@@ -529,8 +529,8 @@ export class D1AffiliateRepository {
     }
 
     async transferQuotaToBalance(userId: number): Promise<{ transferred: number; balance: number }> {
-        const aff = await firstRow<{ aff_quota: number; aff_frozen_quota: number; aff_history_quota: number }>(
-            this.#db, `SELECT aff_quota, aff_frozen_quota, aff_history_quota FROM user_affiliates WHERE user_id = ?`, [userId]
+        const aff = await firstRow<{ aff_quota: number }>(
+            this.#db, `SELECT aff_quota FROM user_affiliates WHERE user_id = ?`, [userId]
         );
         if (!aff || aff.aff_quota <= 0) {
             const user = await firstRow<{ balance: number }>(this.#db, `SELECT balance FROM users WHERE id = ?`, [userId]);
@@ -538,15 +538,20 @@ export class D1AffiliateRepository {
         }
         const amount = aff.aff_quota;
         const now = new Date().toISOString();
+        // Claim the quota with a compare-and-set before crediting the balance, so
+        // concurrent transfers cannot credit the same quota more than once.
+        const claim = await runStatement(this.#db,
+            `UPDATE user_affiliates SET aff_quota = 0, aff_history_quota = aff_history_quota + ?, updated_at = ?
+             WHERE user_id = ? AND aff_quota = ? AND aff_quota > 0`,
+            [amount, now, userId, amount]
+        );
+        if (Number(claim.meta?.changes ?? 0) !== 1) {
+            const user = await firstRow<{ balance: number }>(this.#db, `SELECT balance FROM users WHERE id = ?`, [userId]);
+            return { transferred: 0, balance: user?.balance ?? 0 };
+        }
         await runStatement(this.#db, `UPDATE users SET balance = balance + ?, updated_at = ? WHERE id = ?`, [amount, now, userId]);
-        const newBalance = await firstRow<{ balance: number }>(this.#db, `SELECT balance FROM users WHERE id = ?`, [userId]);
-        const balance = newBalance?.balance ?? 0;
         const user = await firstRow<{ balance: number }>(this.#db, `SELECT balance FROM users WHERE id = ?`, [userId]);
         const userBalance = user?.balance ?? 0;
-        await runStatement(this.#db,
-            `UPDATE user_affiliates SET aff_quota = 0, aff_history_quota = aff_history_quota + ?, updated_at = ? WHERE user_id = ?`,
-            [amount, now, userId]
-        );
         const finalAff = await firstRow<{ aff_quota: number; aff_frozen_quota: number; aff_history_quota: number }>(
             this.#db, `SELECT aff_quota, aff_frozen_quota, aff_history_quota FROM user_affiliates WHERE user_id = ?`, [userId]
         );
