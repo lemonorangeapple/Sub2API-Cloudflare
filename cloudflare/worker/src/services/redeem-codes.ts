@@ -322,15 +322,13 @@ export class D1RedeemCodeService {
 
         try {
             if (code.type === "balance") {
-                const newBalance = user.balance + code.value;
                 await this.db.prepare(
-                    "UPDATE users SET balance = ?, updated_at = ? WHERE id = ?"
-                ).bind(newBalance, now, userId).run();
+                    "UPDATE users SET balance = balance + ?, updated_at = ? WHERE id = ?"
+                ).bind(code.value, now, userId).run();
             } else if (code.type === "concurrency") {
-                const newConcurrency = Math.max(0, user.concurrency + code.value);
                 await this.db.prepare(
-                    "UPDATE users SET concurrency = ?, updated_at = ? WHERE id = ?"
-                ).bind(newConcurrency, now, userId).run();
+                    "UPDATE users SET concurrency = MAX(0, concurrency + ?), updated_at = ? WHERE id = ?"
+                ).bind(code.value, now, userId).run();
             } else if (code.type === "subscription" && code.groupId) {
                 const subRepo = new D1SubscriptionRepository(this.db);
                 const validityDays = code.validityDays > 0 ? code.validityDays : 30;

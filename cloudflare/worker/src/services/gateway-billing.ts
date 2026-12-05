@@ -36,6 +36,10 @@ export interface GatewayKeyRow {
     group_monthly_limit_usd?: number | null;
     group_default_mapped_model?: string | null;
     group_allow_batch_image?: number | null;
+    group_row_id?: number | null;
+    group_status?: string | null;
+    group_is_exclusive?: number | null;
+    group_user_allowed?: number | null;
 }
 
 export interface GatewaySubscriptionRow {
@@ -157,7 +161,13 @@ export async function lookupGatewayKey(db: D1Database, rawKey: string): Promise<
                g.weekly_limit_usd AS group_weekly_limit_usd,
                g.monthly_limit_usd AS group_monthly_limit_usd,
                g.default_mapped_model AS group_default_mapped_model,
-               g.allow_batch_image_generation AS group_allow_batch_image
+               g.allow_batch_image_generation AS group_allow_batch_image,
+               g.id AS group_row_id, g.status AS group_status,
+               g.is_exclusive AS group_is_exclusive,
+               EXISTS (
+                   SELECT 1 FROM user_allowed_groups uag
+                   WHERE uag.user_id = k.user_id AND uag.group_id = k.group_id
+               ) AS group_user_allowed
         FROM api_keys k
         JOIN users u ON u.id = k.user_id AND u.deleted_at IS NULL
         LEFT JOIN groups g ON g.id = k.group_id AND g.deleted_at IS NULL
@@ -326,6 +336,17 @@ export async function checkKeyAccessAndLimits(
             ORDER BY expires_at DESC
             LIMIT 1
         `, [keyRow.user_id, keyRow.group_id, nowIso]);
+    }
+
+    if (keyRow.group_id !== null) {
+        const groupUsable = keyRow.group_row_id !== null && keyRow.group_row_id !== undefined
+            && keyRow.group_status === "active";
+        const groupAuthorized = !keyRow.group_is_exclusive
+            || Boolean(keyRow.group_user_allowed)
+            || subscription !== null;
+        if (!groupUsable || !groupAuthorized) {
+            return { allowed: false, response: gatewayError(403, "group_not_allowed", "API key group is unavailable or not permitted for this user"), subscription: null, clientIp, reset5hWindow, reset1dWindow, reset7dWindow };
+        }
     }
 
     if (subscription !== null) {

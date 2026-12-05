@@ -280,6 +280,21 @@ test("user-facing usage routes", async (t) => {
         assert.equal(j.data.category, "upstream");
     });
 
+    await t.test("GET /usage/errors/:id does not expose another user's error record", async () => {
+        const d = db();
+        const owner = await insUser(d, { email: "owner@x.com", username: "owner" });
+        const other = await insUser(d, { email: "user@x.com", username: "other" });
+        const aid = await insAccount(d);
+        const kid = await insAPIKey(d, { user_id: owner, key: "sk-owner-key-123456" });
+        await d.prepare(`INSERT INTO ops_error_logs (created_at,user_id,api_key_id,account_id,model,platform,error_phase,error_type,status_code,error_message,error_body,stream,user_agent,inbound_endpoint,upstream_status_code,client_ip) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+            NOW, owner, kid, aid, "gpt-4", "openai", "upstream", "upstream_error", 502, "Bad Gateway", '{"error":"secret"}', 0, "owner-agent", "/chat/completions", 502, "203.0.113.7"
+        ).run();
+        const tk = await token(d, other, "user@x.com", "user")();
+
+        const r = await routeRequest(new Request(`${BASE}/api/v1/usage/errors/1`, { headers: { authorization: `Bearer ${tk}` } }), env(d));
+        assert.equal(r.status, 404);
+    });
+
     await t.test("GET /user/platform-quotas returns quotas", async () => {
         const d = db();
         const uid = await insUser(d);

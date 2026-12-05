@@ -151,6 +151,32 @@ export class D1ApiKeyRepository {
         return row ? rowToRecord(row) : null;
     }
 
+    /**
+     * Whether the user may bind an API key to the group: the group must exist,
+     * be active, and be either non-exclusive or explicitly granted to the user
+     * (allowed group or active subscription).
+     */
+    async isGroupAvailableForUser(userId: number, groupId: number, nowIso: string): Promise<boolean> {
+        if (!Number.isSafeInteger(groupId) || groupId <= 0) return false;
+        const row = await firstRow<{ id: number }>(
+            this.#db,
+            `SELECT g.id FROM groups g
+             WHERE g.id = ? AND g.deleted_at IS NULL AND g.status = 'active'
+               AND (
+                   g.is_exclusive = 0
+                   OR EXISTS (SELECT 1 FROM user_allowed_groups uag WHERE uag.group_id = g.id AND uag.user_id = ?)
+                   OR EXISTS (
+                       SELECT 1 FROM user_subscriptions us
+                       WHERE us.group_id = g.id AND us.user_id = ? AND us.status = 'active' AND us.deleted_at IS NULL
+                         AND (us.expires_at IS NULL OR us.expires_at > ?)
+                   )
+               )
+             LIMIT 1`,
+            [groupId, userId, userId, nowIso]
+        );
+        return row !== null;
+    }
+
     async findByKey(keyValue: string): Promise<ApiKeyRecord | null> {
         const key = keyValue.trim();
         if (key.length === 0) return null;

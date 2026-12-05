@@ -181,6 +181,29 @@ test("user-facing payment routes", async (t) => {
         assert.ok(j.data.order_id);
     });
 
+    await t.test("POST /payment/orders prices subscription orders from the plan, not the client amount", async () => {
+        const d = db();
+        for (const [k, v] of [["payment_enabled", "true"], ["payment_min_amount", "1"], ["payment_max_amount", "10000"], ["payment_max_pending_orders", "10"]]) {
+            await d.prepare(`INSERT INTO settings (key, value, updated_at) VALUES(?,?,'2026-07-01T00:00:00.000Z') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(k, v).run();
+        }
+        const uid = await insUser(d);
+        const tk = await token(d, uid, "user@x.com", "user")();
+        await insProvider(d, { provider_key: "alipay", supported_types: "alipay" });
+        const gid = await insGroup(d, { name: "Premium" });
+        const planId = await insPlan(d, { group_id: gid, price: 199 });
+
+        const r = await routeRequest(new Request(`${BASE}/api/v1/payment/orders`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+            body: JSON.stringify({ amount: 1, payment_type: "alipay", order_type: "subscription", plan_id: planId }),
+        }), env(d));
+        const j = await r.json();
+        assert.equal(r.status, 200, `expected 200 got ${r.status}: ${JSON.stringify(j)}`);
+        const order = await d.prepare("SELECT amount, pay_amount FROM payment_orders WHERE out_trade_no = ?").bind(j.data.out_trade_no).first();
+        assert.equal(order.amount, 199);
+        assert.equal(order.pay_amount, Math.round(199 * 1.006 * 100) / 100);
+    });
+
     await t.test("GET /payment/orders/my lists user orders", async () => {
         const d = db();
         const uid = await insUser(d);
